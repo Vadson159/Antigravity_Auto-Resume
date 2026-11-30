@@ -308,6 +308,7 @@ function installAutoResumeRuntime(owner, hash, widgetMeta) {
   const PRESET_KEYS = Object.keys(PRESETS.default || {});
   const FALLBACK_RESCAN_MS = 5000;
   const MUTATION_DEBOUNCE_MS = 180;
+  const MUTATION_MAX_WAIT_MS = 1200;
 
   const I18N = {
     en: {
@@ -327,6 +328,12 @@ function installAutoResumeRuntime(owner, hash, widgetMeta) {
       pausedBadge: 'Paused',
       resumingLine: 'Resuming task now…',
       verifyingLine: 'Reset reached — verifying quota refresh…',
+      quietLine: end => `Quiet hours active — resumes after ${end || 'window'}`,
+      queueBusyLine: 'Queued — waiting for previous chat to finish',
+      queueStaggerLine: 'Queued — waiting stagger delay',
+      weeklyBlockedLine: 'Weekly quota exhausted; waiting for weekly reset',
+      gitBranchLine: (o, n) => `Paused: git branch changed (${o} → ${n})`,
+      gitCommitsLine: (o, n) => `Paused: new git commits (${o} → ${n})`,
       standbyLine: grp => `Armed — will resume only if quota runs out${grp ? ` (${grp})` : ''}`,
       waitingTarget: (win, grp, clock) => `Waiting for ${win} reset${grp ? ` (${grp})` : ''} · ~${clock}`,
       waitingGeneric: grp => `Armed — waiting for quota refresh${grp ? ` (${grp})` : ''}`,
@@ -387,6 +394,12 @@ function installAutoResumeRuntime(owner, hash, widgetMeta) {
       pausedBadge: 'Пауза',
       resumingLine: 'Возобновляю задачу…',
       verifyingLine: 'Сброс достигнут — проверяю обновление квоты…',
+      quietLine: end => `Окно тишины — запуск после ${end || 'окончания'}`,
+      queueBusyLine: 'В очереди — ждёт завершения предыдущего чата',
+      queueStaggerLine: 'В очереди — пауза между запусками',
+      weeklyBlockedLine: 'Недельная квота исчерпана; ожидание недельного сброса',
+      gitBranchLine: (o, n) => `Пауза: сменилась git-ветка (${o} → ${n})`,
+      gitCommitsLine: (o, n) => `Пауза: появились новые коммиты (${o} → ${n})`,
       standbyLine: grp => `Включено — сработает только при лимите${grp ? ` (${grp})` : ''}`,
       waitingTarget: (win, grp, clock) => `Ожидание сброса (${win})${grp ? ` · ${grp}` : ''} · ~${clock}`,
       waitingGeneric: grp => `Включено — ожидание обновления квоты${grp ? ` (${grp})` : ''}`,
@@ -437,6 +450,8 @@ function installAutoResumeRuntime(owner, hash, widgetMeta) {
   const pendingActions = [];
   const serverStateByConv = new Map(); // conversationId -> state payload pushed from sidecar
   const optimisticArmed = new Map(); // conversationId -> { armed, untilMs }
+  const optimisticLoop = new Map(); // conversationId -> { loopMode, untilMs }
+  const optimisticPrompt = new Map(); // conversationId -> { prompt, untilMs }
   const dismissedResumed = new Set(); // conversationId + finishedAtMs
   const mounts = new Map(); // paneKey -> { host, card, mode, anchor, expanded, drawerTab, draftPrompt, conversationId, styleSig, renderedSig, listenersWired, lastPresetLang }
   let optimisticWidget = null; // { values, untilMs }
@@ -446,8 +461,9 @@ function installAutoResumeRuntime(owner, hash, widgetMeta) {
   let lastQuotaReadMs = 0;
   let readingQuota = false;
 
-  // MutationObserver-driven DOM scan state
+  // MutationObserver-driven DOM scan state (trailing debounce + max-wait cap)
   let domDirty = true;
+  let firstDirtyAtMs = 0;
   let lastDomScanMs = 0;
   let lastPathname = typeof location !== 'undefined' ? location.pathname : '';
   let cachedScan = { entries: [], paneSnapshots: [] };
@@ -1055,7 +1071,8 @@ function installAutoResumeRuntime(owner, hash, widgetMeta) {
     const hasLimitNow = Boolean(viewState.hasQuotaError || viewState.groupExhausted);
     const status = task?.status || (isArmed ? (hasLimitNow ? 'waiting' : 'standby') : 'idle');
     const isPaused = status === 'paused';
-    const loopMode = task?.loopMode || viewState.defaultLoopMode || 'once';
+    const optLoop = optimisticLoop.get(convId);
+    const loopMode = (optLoop && optLoop.untilMs > nowMs ? optLoop.loopMode : null) || task?.loopMode || viewState.defaultLoopMode || 'once';
     const maxCycles = task?.maxCycles || viewState.defaultMaxCycles || 3;
     const cyclesCompleted = task?.cyclesCompleted || 0;
     const targetResetAtMs = viewState.targetResetAtMs || null;
@@ -1065,7 +1082,27 @@ function installAutoResumeRuntime(owner, hash, widgetMeta) {
     const blockingWindow = viewState.blockingWindow || '5h';
     const b5 = viewState.bucket5h || null;
     const bW = viewState.bucketWeekly || null;
-    const currentPrompt = m.draftPrompt || task?.resumePrompt || viewState.defaultResumePrompt || 'Continue from where you left off.';
+    const optPrompt = optimisticPrompt.get(convId);
+    const serverPrompt = task?.resumePrompt || viewState.defaultResumePrompt || 'Continue from where you left off.';
+    const currentPrompt = m.draftPrompt || (optPrompt && optPrompt.untilMs > nowMs ? optPrompt.prompt : serverPrompt);
+
+    const localizeTaskNote = t => {
+      if (!t) return '';
+      if (t.waitReason === 'git_changed' && t.gitWarning) {
+        if (t.gitWarning.reason === 'branch_changed') {
+          return tr.gitBranchLine(t.gitWarning.oldBranch || '?', t.gitWarning.newBranch || '?');
+        }
+        return tr.gitCommitsLine(String(t.gitWarning.oldCommit || '').slice(0, 7), String(t.gitWarning.newCommit || '').slice(0, 7));
+      }
+      if (t.waitReason === 'quiet_hours') {
+        const endMatch = /(\d{2}:\d{2})/.exec(t.statusNote || '');
+        return tr.quietLine(endMatch?.[1] || '');
+      }
+      if (t.waitReason === 'queue_busy') return tr.queueBusyLine;
+      if (t.waitReason === 'queue_stagger') return tr.queueStaggerLine;
+      if (t.waitReason === 'weekly_blocked') return tr.weeklyBlockedLine;
+      return t.statusNote || '';
+    };
 
     const windowLabel =
       blockingWindow === 'both'
@@ -1076,9 +1113,10 @@ function installAutoResumeRuntime(owner, hash, widgetMeta) {
             ? tr.winRate
             : tr.win5h;
 
+    const localizedNote = localizeTaskNote(task);
     let statusLine = '';
     if (isPaused) {
-      statusLine = task?.statusNote || tr.pausedBadge;
+      statusLine = localizedNote || tr.pausedBadge;
     } else if (status === 'resuming') {
       statusLine = tr.resumingLine;
     } else if (status === 'verifying') {
@@ -1086,8 +1124,8 @@ function installAutoResumeRuntime(owner, hash, widgetMeta) {
     } else if (status === 'standby') {
       statusLine = tr.standbyLine(groupShort);
     } else if (isArmed) {
-      statusLine = task?.statusNote
-        ? task.statusNote
+      statusLine = localizedNote
+        ? localizedNote
         : targetResetAtMs
           ? tr.waitingTarget(windowLabel, groupShort, clock)
           : tr.waitingGeneric(groupShort);
@@ -1298,8 +1336,10 @@ function installAutoResumeRuntime(owner, hash, widgetMeta) {
 
       loopBtn.addEventListener('click', () => {
         const st = serverStateByConv.get(convId);
-        const curMode = st?.task?.loopMode || st?.defaultLoopMode || 'once';
+        const optL = optimisticLoop.get(convId);
+        const curMode = (optL && optL.untilMs > Date.now() ? optL.loopMode : null) || st?.task?.loopMode || st?.defaultLoopMode || 'once';
         const nextMode = curMode === 'until_done' ? 'once' : 'until_done';
+        optimisticLoop.set(convId, { loopMode: nextMode, untilMs: Date.now() + 4000 });
         if (st?.task) {
           queueAction({ type: 'toggle_loop', conversationId: convId, loopMode: nextMode });
         } else {
@@ -1319,7 +1359,8 @@ function installAutoResumeRuntime(owner, hash, widgetMeta) {
       saveBtn.addEventListener('click', () => {
         const text = promptInput.value.trim();
         if (!text) return;
-        m.draftPrompt = text;
+        m.draftPrompt = '';
+        optimisticPrompt.set(convId, { prompt: text, untilMs: Date.now() + 4000 });
         queueAction({ type: 'update_prompt', conversationId: convId, resumePrompt: text });
         m.expanded = false;
         m.renderedSig = '';
@@ -1525,7 +1566,8 @@ function installAutoResumeRuntime(owner, hash, widgetMeta) {
           pill.className = 'qar-pill';
           pill.textContent = item.label;
           pill.addEventListener('click', () => {
-            m.draftPrompt = item.prompt;
+            m.draftPrompt = '';
+            optimisticPrompt.set(convId, { prompt: item.prompt, untilMs: Date.now() + 4000 });
             promptInput.value = item.prompt;
             queueAction({ type: 'update_prompt', conversationId: convId, resumePrompt: item.prompt });
           });
@@ -1634,8 +1676,13 @@ function installAutoResumeRuntime(owner, hash, widgetMeta) {
   }
 
   function runDomScan(nowMs = Date.now()) {
+    if (scanDebounceTimer) {
+      clearTimeout(scanDebounceTimer);
+      scanDebounceTimer = null;
+    }
     scanCount++;
     domDirty = false;
+    firstDirtyAtMs = 0;
     lastDomScanMs = nowMs;
     lastPathname = typeof location !== 'undefined' ? location.pathname : '';
 
@@ -1668,7 +1715,13 @@ function installAutoResumeRuntime(owner, hash, widgetMeta) {
     if (disposed) return { panes: [] };
     const nowMs = Date.now();
     const pathChanged = typeof location !== 'undefined' && location.pathname !== lastPathname;
-    if (forceScan || domDirty || pathChanged || nowMs - lastDomScanMs >= FALLBACK_RESCAN_MS) {
+    if (
+      forceScan ||
+      scanCount === 0 ||
+      pathChanged ||
+      nowMs - lastDomScanMs >= FALLBACK_RESCAN_MS ||
+      (domDirty && !scanDebounceTimer)
+    ) {
       runDomScan(nowMs);
     }
 
@@ -1777,11 +1830,18 @@ function installAutoResumeRuntime(owner, hash, widgetMeta) {
 
   function scheduleDebouncedScan() {
     if (disposed) return;
-    if (scanDebounceTimer) return;
+    const nowMs = Date.now();
+    if (!firstDirtyAtMs) firstDirtyAtMs = nowMs;
+    const remainingMaxWait = Math.max(0, MUTATION_MAX_WAIT_MS - (nowMs - firstDirtyAtMs));
+    const delay = Math.min(MUTATION_DEBOUNCE_MS, remainingMaxWait);
+    if (scanDebounceTimer) {
+      clearTimeout(scanDebounceTimer);
+      scanDebounceTimer = null;
+    }
     scanDebounceTimer = setTimeout(() => {
       scanDebounceTimer = null;
-      if (!disposed) reconcileMounts(true);
-    }, MUTATION_DEBOUNCE_MS);
+      if (!disposed) reconcileMounts(false);
+    }, delay);
   }
 
   function isOwnMutation(record) {
@@ -1836,7 +1896,12 @@ function installAutoResumeRuntime(owner, hash, widgetMeta) {
       if (caller < owner) return 'superseded';
       const nowMs = Date.now();
       const pathChanged = typeof location !== 'undefined' && location.pathname !== lastPathname;
-      if (domDirty || pathChanged || nowMs - lastDomScanMs >= FALLBACK_RESCAN_MS) {
+      const shouldScanNow =
+        scanCount === 0 ||
+        pathChanged ||
+        nowMs - lastDomScanMs >= FALLBACK_RESCAN_MS ||
+        (domDirty && !scanDebounceTimer && nowMs - lastDomScanMs >= MUTATION_DEBOUNCE_MS);
+      if (shouldScanNow) {
         runDomScan(nowMs);
       }
       return {
@@ -1863,6 +1928,14 @@ function installAutoResumeRuntime(owner, hash, widgetMeta) {
         const opt = optimisticArmed.get(convId);
         if (opt && Boolean(st?.isArmed) === opt.armed) {
           optimisticArmed.delete(convId);
+        }
+        const optL = optimisticLoop.get(convId);
+        if (optL && st?.task?.loopMode === optL.loopMode) {
+          optimisticLoop.delete(convId);
+        }
+        const optP = optimisticPrompt.get(convId);
+        if (optP && (st?.task?.resumePrompt === optP.prompt || st?.defaultResumePrompt === optP.prompt)) {
+          optimisticPrompt.delete(convId);
         }
         if (optimisticWidget && !pendingWidgetPatch && !pendingActions.some(a => a.type === 'update_widget' || a.type === 'reset_widget')) {
           if (st?.widget && JSON.stringify(st.widget) === JSON.stringify(optimisticWidget.values)) {

@@ -14,9 +14,13 @@ export const WIN_TOAST_PS = [
 
 const WIN_TOAST_ENCODED = Buffer.from(WIN_TOAST_PS, 'utf16le').toString('base64');
 
+function stripControlChars(value) {
+  return String(value || '').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '').trim();
+}
+
 export function sendDesktopNotification(title, body, { platform = process.platform, execFileImpl = execFile } = {}) {
-  const safeTitle = String(title || '').trim().slice(0, 120);
-  const safeBody = String(body || '').trim().slice(0, 300);
+  const safeTitle = stripControlChars(title).slice(0, 120);
+  const safeBody = stripControlChars(body).slice(0, 300);
   if (!safeTitle || !safeBody) return Promise.resolve(false);
 
   return new Promise(resolve => {
@@ -92,6 +96,10 @@ export function buildWebhookRequest(provider, title, body, { url, chatId = '', e
   const safeBody = String(body || '').trim().slice(0, 1000);
 
   if (provider === 'telegram') {
+    let targetUrl = url;
+    if (/^https?:\/\/api\.telegram\.org\/bot[^/?#]+\/?$/i.test(targetUrl)) {
+      targetUrl = targetUrl.replace(/\/+$/, '') + '/sendMessage';
+    }
     const payload = {
       text: `${safeTitle}\n${safeBody}`,
       disable_web_page_preview: true,
@@ -99,7 +107,7 @@ export function buildWebhookRequest(provider, title, body, { url, chatId = '', e
     const trimmedChatId = String(chatId || '').trim();
     if (trimmedChatId) payload.chat_id = trimmedChatId;
     return {
-      url,
+      url: targetUrl,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -225,7 +233,15 @@ export async function dispatchNotification(
     fetchImpl = fetch,
   } = {},
 ) {
-  const shouldDesktop = forceDesktop || (event === 'armed' ? Boolean(settings.notifyOnArm) : settings.notifyOnResume !== false);
+  const shouldDesktop =
+    forceDesktop ||
+    (event === 'armed'
+      ? Boolean(settings.notifyOnArm)
+      : event === 'low_quota'
+        ? settings.lowQuotaWarningEnabled !== false
+        : event === 'git_guard_paused'
+          ? settings.gitGuardEnabled !== false
+          : settings.notifyOnResume !== false);
   const shouldWebhook = Boolean(settings.webhookEnabled && settings.webhookUrl);
 
   const [desktopOk, webhookRes] = await Promise.all([

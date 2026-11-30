@@ -10,9 +10,20 @@ import { loopbackFetch } from '../sidecars/quota_auto_resume/loopback_fetch.mjs'
 import { createSettingsStore, getStateDir } from '../sidecars/quota_auto_resume/settings.mjs';
 import { formatCountdown, formatDurationShort } from '../sidecars/quota_auto_resume/widget_shared.mjs';
 
+const BOOLEAN_FLAGS = new Set(['json', 'help']);
+const MULTI_FLAGS = new Set(['workspace']);
+
 export function parseArgv(argv = []) {
   const positionals = [];
   const flags = {};
+  const setFlag = (key, value) => {
+    if (MULTI_FLAGS.has(key)) {
+      if (!Array.isArray(flags[key])) flags[key] = [];
+      if (typeof value === 'string' && value.trim()) flags[key].push(value);
+      return;
+    }
+    flags[key] = value;
+  };
   for (let i = 0; i < argv.length; i++) {
     const arg = String(argv[i]);
     if (arg === '--') {
@@ -22,15 +33,21 @@ export function parseArgv(argv = []) {
     if (arg.startsWith('--')) {
       const eq = arg.indexOf('=');
       if (eq > 2) {
-        flags[arg.slice(2, eq)] = arg.slice(eq + 1);
+        const key = arg.slice(2, eq);
+        const val = arg.slice(eq + 1);
+        setFlag(key, BOOLEAN_FLAGS.has(key) ? val !== 'false' : val);
       } else {
         const key = arg.slice(2);
-        const next = argv[i + 1];
-        if (next !== undefined && !String(next).startsWith('--')) {
-          flags[key] = next;
-          i++;
-        } else {
+        if (BOOLEAN_FLAGS.has(key)) {
           flags[key] = true;
+        } else {
+          const next = argv[i + 1];
+          if (next !== undefined && !String(next).startsWith('--')) {
+            setFlag(key, next);
+            i++;
+          } else {
+            flags[key] = true;
+          }
         }
       }
     } else {
@@ -178,7 +195,12 @@ export async function runCli(argv = [], { env = process.env, fetchImpl = loopbac
     }
     // Offline fallback
     const offline = readOfflineState(env);
-    const armedTasks = Object.values(offline.state.tasks || {});
+    const armedTasks = Object.values(offline.state.tasks || {}).sort((a, b) => {
+      const pa = Number.isFinite(a?.priority) ? a.priority : Number.MAX_SAFE_INTEGER;
+      const pb = Number.isFinite(b?.priority) ? b.priority : Number.MAX_SAFE_INTEGER;
+      if (pa !== pb) return pa - pb;
+      return (a?.targetResetAtMs || Infinity) - (b?.targetResetAtMs || Infinity);
+    });
     const overview = {
       offline: true,
       nowMs: Date.now(),
@@ -201,8 +223,12 @@ export async function runCli(argv = [], { env = process.env, fetchImpl = loopbac
     if (!conversationId) {
       return { exitCode: 1, output: JSON.stringify({ ok: false, error: 'Missing conversationId' }) };
     }
+    const workspaces = Array.isArray(flags.workspace)
+      ? flags.workspace.filter(Boolean)
+      : (typeof flags.workspace === 'string' && flags.workspace ? [flags.workspace] : []);
     const payload = {
       conversationId,
+      ...(typeof flags.title === 'string' ? { title: flags.title } : {}),
       ...(typeof flags.prompt === 'string' ? { resumePrompt: flags.prompt } : {}),
       ...(typeof flags.group === 'string' ? { quotaGroup: flags.group } : {}),
       ...(typeof flags.model === 'string' ? { modelName: flags.model } : {}),
@@ -211,7 +237,7 @@ export async function runCli(argv = [], { env = process.env, fetchImpl = loopbac
       ...(flags['max-cycles'] !== undefined ? { maxCycles: Number(flags['max-cycles']) } : {}),
       ...(flags.priority !== undefined ? { priority: Number(flags.priority) } : {}),
       ...(typeof flags['last-task'] === 'string' ? { lastUserInput: flags['last-task'] } : {}),
-      ...(typeof flags.workspace === 'string' ? { workspacePaths: [flags.workspace] } : {}),
+      ...(workspaces.length ? { workspacePaths: workspaces } : {}),
     };
     const res = await call('/api/arm', payload);
     if (!res.connected) {
@@ -334,7 +360,10 @@ export async function runCli(argv = [], { env = process.env, fetchImpl = loopbac
 
   if (command === 'settings') {
     const sub = args[0] || 'get';
-    if (sub === 'set' && args[1] !== undefined && args[2] !== undefined) {
+    if (sub === 'set') {
+      if (args[1] === undefined || args[2] === undefined) {
+        return { exitCode: 1, output: JSON.stringify({ ok: false, error: 'Usage: settings set <key> <value>' }) };
+      }
       const key = args[1];
       const val = parseSettingValue(args[2]);
       const patch = { [key]: val };

@@ -6,7 +6,7 @@
 import { DEFAULT_WIDGET_SETTINGS, WIDGET_DENSITY_VALUES, WIDGET_PRESETS } from './settings.mjs';
 import { buildWidgetSharedScript } from './widget_shared.mjs';
 
-export const UI_VERSION = 6;
+export const UI_VERSION = 7;
 
 const WIDGET_META_JSON = JSON.stringify({
   defaults: DEFAULT_WIDGET_SETTINGS,
@@ -2165,7 +2165,14 @@ export function createSidebarHtml() {
         promptVarsHint: 'Variables: {lastTask} (from last prompt), {model}, {group}, {cycle}',
         editQuotaGroup: 'Quota group', editLoopMode: 'Loop mode', editPrompt: 'Resume prompt',
         editBtn: 'Edit',
-        fiveHours: '5 Hours', weekly: 'Weekly', open: 'Open', cancel: 'Cancel',
+        fiveHours: '5 Hours', weekly: 'Weekly', win5hShort: '5h', winRate: 'Rate limit', open: 'Open', cancel: 'Cancel',
+        webhookInvalidUrl: 'Invalid URL (http/https required)',
+        noteQuietHours: 'Quiet hours active — resumes after',
+        noteQueueBusy: 'Queued — waiting for previous chat',
+        noteQueueStagger: 'Queued — stagger delay',
+        noteWeeklyBlocked: 'Weekly quota exhausted; waiting for weekly reset',
+        noteGitBranch: 'Paused: git branch changed',
+        noteGitCommits: 'Paused: new git commits',
         cdpConnected: 'Chat UI linked', cdpSidebarOnly: 'Sidebar mode',
         noQuotaData: 'No subscription quota groups reported (or Pay-As-You-Go account).',
         waitingFor: 'Waiting for reset', resetIn: 'Resets in', readyToArm: 'Ready to arm',
@@ -2253,7 +2260,14 @@ export function createSidebarHtml() {
         promptVarsHint: 'Переменные: {lastTask} (из последнего запроса), {model}, {group}, {cycle}',
         editQuotaGroup: 'Группа квоты', editLoopMode: 'Цикл', editPrompt: 'Промпт продолжения',
         editBtn: 'Правка',
-        fiveHours: '5 часов', weekly: 'Неделя', open: 'Открыть', cancel: 'Отменить',
+        fiveHours: '5 часов', weekly: 'Неделя', win5hShort: '5ч', winRate: 'Лимит', open: 'Открыть', cancel: 'Отменить',
+        webhookInvalidUrl: 'Неверный URL (нужен http/https)',
+        noteQuietHours: 'Окно тишины — запуск после',
+        noteQueueBusy: 'В очереди — ждёт прошлый чат',
+        noteQueueStagger: 'В очереди — пауза между запусками',
+        noteWeeklyBlocked: 'Недельная квота исчерпана; ожидание сброса',
+        noteGitBranch: 'Пауза: сменилась git-ветка',
+        noteGitCommits: 'Пауза: появились новые коммиты',
         cdpConnected: 'Чат подключён', cdpSidebarOnly: 'Режим панели',
         noQuotaData: 'Данные подписочных квот не получены (или активен Pay-As-You-Go).',
         waitingFor: 'Ожидание сброса', resetIn: 'Сброс через', readyToArm: 'Готово к постановке',
@@ -2368,6 +2382,35 @@ export function createSidebarHtml() {
       return status || '';
     }
 
+    function localizeWindow(win) {
+      if (win === 'weekly') return t('weekly');
+      if (win === 'both') return t('win5hShort') + ' + ' + t('weekly');
+      if (win === 'rate_limit') return t('winRate');
+      if (win === '5h') return t('fiveHours');
+      return win && win !== 'none' && win !== 'unknown' ? win : t('fiveHours');
+    }
+
+    function localizeTaskNote(task) {
+      if (!task) return '';
+      if (task.waitReason === 'git_changed' && task.gitWarning) {
+        if (task.gitWarning.reason === 'branch_changed') {
+          return t('noteGitBranch') + ' (' + (task.gitWarning.oldBranch || '?') + ' → ' + (task.gitWarning.newBranch || '?') + ')';
+        }
+        return t('noteGitCommits') + ' (' + String(task.gitWarning.oldCommit || '').slice(0, 7) + ' → ' + String(task.gitWarning.newCommit || '').slice(0, 7) + ')';
+      }
+      if (task.waitReason === 'quiet_hours') {
+        const m = /(\\d{2}:\\d{2})/.exec(task.statusNote || '');
+        return t('noteQuietHours') + (m ? ' ' + m[1] : '');
+      }
+      if (task.waitReason === 'queue_busy') return t('noteQueueBusy');
+      if (task.waitReason === 'queue_stagger') {
+        const m = /\\((\\d+s)\\)/.exec(task.statusNote || '');
+        return t('noteQueueStagger') + (m ? ' (' + m[1] + ')' : '');
+      }
+      if (task.waitReason === 'weekly_blocked') return t('noteWeeklyBlocked');
+      return task.statusNote || '';
+    }
+
     async function postApi(path, body = {}) {
       const token = window.sidecar?.token || '';
       const headers = { 'Content-Type': 'application/json' };
@@ -2464,9 +2507,10 @@ export function createSidebarHtml() {
       document.getElementById('task-editor-box').hidden = false;
     }
 
-    function closeTaskEditor() {
+    function closeTaskEditor(rerender = true) {
       editingTaskId = null;
       document.getElementById('task-editor-box').hidden = true;
+      if (rerender && lastOverview) render(lastOverview);
     }
 
     function syncTelegramRowVisibility() {
@@ -2532,15 +2576,16 @@ export function createSidebarHtml() {
         } else {
           cdEl.hidden = true;
         }
-        const win = active.blockingWindow === 'weekly' ? t('weekly') : active.blockingWindow === 'both' ? '5h + ' + t('weekly') : t('fiveHours');
+        const win = localizeWindow(active.blockingWindow);
         const group = active.matchedGroup?.shortName ? ' (' + active.matchedGroup.shortName + ')' : '';
+        const localizedActiveNote = localizeTaskNote(active.task);
         const parts = [];
         if (isPaused) {
-          parts.push(active.task?.statusNote || t('pausedBadge'));
+          parts.push(localizedActiveNote || t('pausedBadge'));
         } else if (isStandby) {
           parts.push(t('standbyStatus') + group);
         } else if (isArmed) {
-          parts.push(active.task?.statusNote || (t('waitingFor') + ': ' + win + group));
+          parts.push(localizedActiveNote || (t('waitingFor') + ': ' + win + group));
           if (active.targetResetAtMs) parts.push('~' + formatLocalResetClock(active.targetResetAtMs, nowMs, lang));
         } else if (active.targetResetAtMs) {
           parts.push(win + group + ' · ' + t('resetIn') + ' ' + formatCountdown(active.targetResetAtMs, nowMs, lang) + ' (~' + formatLocalResetClock(active.targetResetAtMs, nowMs, lang) + ')');
@@ -2552,7 +2597,7 @@ export function createSidebarHtml() {
         const gitWarnBox = document.getElementById('active-git-warn');
         gitWarnBox.hidden = !isPaused;
         if (isPaused) {
-          document.getElementById('active-git-warn-text').textContent = active.task?.statusNote || t('pausedBadge');
+          document.getElementById('active-git-warn-text').textContent = localizedActiveNote || t('pausedBadge');
         }
 
         const loopBtn = document.getElementById('btn-active-loop');
@@ -2653,8 +2698,11 @@ export function createSidebarHtml() {
       tabBadge.hidden = armed.length === 0;
       tabBadge.textContent = String(armed.length);
 
-      if (editingTaskId && !armed.some(item => item.conversationId === editingTaskId)) {
-        closeTaskEditor();
+      const editingItem = editingTaskId ? armed.find(item => item.conversationId === editingTaskId) : null;
+      if (editingTaskId && !editingItem) {
+        closeTaskEditor(false);
+      } else if (editingItem) {
+        document.getElementById('edit-task-title').textContent = (t('editBtn') + ': ') + (editingItem.title || editingItem.conversationId.slice(0, 8));
       }
 
       const aList = document.getElementById('armed-list');
@@ -2702,16 +2750,17 @@ export function createSidebarHtml() {
           title.textContent = item.title || item.conversationId.slice(0, 8);
           const sub = document.createElement('div');
           sub.className = 'row-sub' + (isItemPaused ? ' warn' : '');
+          const localizedItemNote = localizeTaskNote(item);
           if (isItemPaused) {
-            sub.textContent = item.statusNote || t('pausedBadge');
+            sub.textContent = localizedItemNote || t('pausedBadge');
           } else if (isItemStandby) {
             sub.textContent = [item.quotaGroupShort || item.modelName, t('standbyStatus')].filter(Boolean).join(' · ');
           } else {
             sub.textContent = [
               item.quotaGroupShort || item.modelName,
-              item.blockingWindow,
+              item.blockingWindow && item.blockingWindow !== 'none' ? localizeWindow(item.blockingWindow) : '',
               item.targetResetAtMs ? '~' + formatLocalResetClock(item.targetResetAtMs, nowMs, lang) : '',
-              item.statusNote || '',
+              localizedItemNote,
             ].filter(Boolean).join(' · ');
           }
           main.append(title, sub);
@@ -2760,7 +2809,7 @@ export function createSidebarHtml() {
           editBtn.title = t('editBtn');
           editBtn.addEventListener('click', () => {
             if (editingTaskId === item.conversationId) {
-              closeTaskEditor();
+              closeTaskEditor(false);
             } else {
               openTaskEditor(item, groups);
             }
@@ -3199,10 +3248,18 @@ export function createSidebarHtml() {
       try {
         const parsed = JSON.parse(input.value.trim());
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('invalid');
+        const allowedKeys = new Set(Object.keys(WIDGET_META.defaults || {}));
+        const hasValidKey = Object.keys(parsed).some(k => allowedKeys.has(k));
+        if (!hasValidKey) throw new Error('no_valid_keys');
+        if (widgetSaveTimer) { clearTimeout(widgetSaveTimer); widgetSaveTimer = null; }
+        pendingWidgetPatch = null;
         const updated = await postApi('/api/settings', { widget: parsed });
         if (lastOverview && updated) lastOverview.settings = updated;
         widgetDraft = null;
         widgetDraftUntilMs = 0;
+        if (updated?.widget) {
+          input.value = JSON.stringify(updated.widget, null, 2);
+        }
         status.className = 'save-feedback';
         status.textContent = t('wJsonImported');
         status.hidden = false;
@@ -3351,8 +3408,8 @@ export function createSidebarHtml() {
     });
 
     // Queue Task Editor controls
-    document.getElementById('btn-edit-close').addEventListener('click', closeTaskEditor);
-    document.getElementById('btn-edit-cancel').addEventListener('click', closeTaskEditor);
+    document.getElementById('btn-edit-close').addEventListener('click', () => closeTaskEditor(true));
+    document.getElementById('btn-edit-cancel').addEventListener('click', () => closeTaskEditor(true));
     for (const btn of document.querySelectorAll('#edit-loop-picker .seg-opt')) {
       btn.addEventListener('click', () => {
         editLoopMode = btn.dataset.eloop;
@@ -3460,18 +3517,36 @@ export function createSidebarHtml() {
     document.getElementById('set-webhookTelegramChatId').addEventListener('input', () => {
       webhookDirty = true;
     });
-    document.getElementById('btn-save-webhook').addEventListener('click', async () => {
+    async function saveWebhookSettings(showSavedBanner = true) {
+      const urlVal = document.getElementById('set-webhookUrl').value.trim();
+      const el = document.getElementById('webhook-saved');
+      if (urlVal && !/^https?:\\/\\/\\S+/i.test(urlVal)) {
+        el.className = 'save-feedback err';
+        el.textContent = t('webhookInvalidUrl');
+        el.hidden = false;
+        clearTimeout(webhookToastTimer);
+        webhookToastTimer = setTimeout(() => { el.hidden = true; }, 2600);
+        return false;
+      }
       webhookDirty = false;
       await postApi('/api/settings', {
         webhookType: document.getElementById('set-webhookType').value,
-        webhookUrl: document.getElementById('set-webhookUrl').value.trim(),
+        webhookUrl: urlVal,
         webhookTelegramChatId: document.getElementById('set-webhookTelegramChatId').value.trim(),
       });
-      const el = document.getElementById('webhook-saved');
-      el.hidden = false;
-      clearTimeout(webhookToastTimer);
-      webhookToastTimer = setTimeout(() => { el.hidden = true; }, 1800);
+      if (showSavedBanner) {
+        el.className = 'save-feedback';
+        el.textContent = t('saved');
+        el.hidden = false;
+        clearTimeout(webhookToastTimer);
+        webhookToastTimer = setTimeout(() => { el.hidden = true; }, 1800);
+      }
       void refresh();
+      return true;
+    }
+
+    document.getElementById('btn-save-webhook').addEventListener('click', async () => {
+      await saveWebhookSettings(true);
     });
 
     document.getElementById('btn-test-notify').addEventListener('click', async () => {
@@ -3480,6 +3555,14 @@ export function createSidebarHtml() {
       status.textContent = '…';
       status.hidden = false;
       try {
+        if (webhookDirty) {
+          const savedOk = await saveWebhookSettings(false);
+          if (!savedOk) {
+            status.className = 'save-feedback err';
+            status.textContent = t('webhookInvalidUrl');
+            return;
+          }
+        }
         const res = await postApi('/api/test-notification', {});
         if (res?.webhook && !res.webhook.ok) {
           status.className = 'save-feedback err';

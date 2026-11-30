@@ -75,6 +75,7 @@ export function createWakeLock({ platform = process.platform, spawnImpl = spawn,
       child = proc;
       active = true;
       proc.unref?.();
+      proc.stdin?.on?.('error', () => {});
       proc.on?.('error', () => {
         if (child === proc) {
           child = null;

@@ -75,9 +75,9 @@ echo.
 
 echo [3/5] Copying plugin files...
 if defined LOG_FILE (
-  robocopy "%SRC%" "%DEST%" /MIR /XD .git .github tests node_modules /XF .gitignore install.bat install.sh uninstall.bat uninstall.sh .update-in-progress /R:3 /W:2 >"%LOG_FILE%" 2>&1
+  robocopy "%SRC%" "%DEST%" /MIR /XD .git .github tests node_modules /XF .gitignore .gitattributes install.bat install.sh uninstall.bat uninstall.sh .update-in-progress /R:3 /W:2 >"%LOG_FILE%" 2>&1
 ) else (
-  robocopy "%SRC%" "%DEST%" /MIR /XD .git .github tests node_modules /XF .gitignore install.bat install.sh uninstall.bat uninstall.sh .update-in-progress /R:3 /W:2 >nul 2>&1
+  robocopy "%SRC%" "%DEST%" /MIR /XD .git .github tests node_modules /XF .gitignore .gitattributes install.bat install.sh uninstall.bat uninstall.sh .update-in-progress /R:3 /W:2 >nul 2>&1
 )
 set "RC=%ERRORLEVEL%"
 

@@ -52,6 +52,23 @@ test('sidecar loopback control server authenticates requests and supports full C
     });
     assert.equal(unauth.status, 401);
 
+    // Non-object JSON body must be rejected with 400
+    const badBody = await fetch(`http://127.0.0.1:${control.port}/api/settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${control.token}` },
+      body: '[1,2,3]',
+    });
+    assert.equal(badBody.status, 400);
+
+    // Boolean flag --json before positional conversationId must NOT swallow conversationId
+    const jsonFirstArm = await runCli(['arm', '--json', CONV_1, '--prompt', 'Initial'], { env });
+    assert.equal(jsonFirstArm.exitCode, 0);
+    assert.equal(JSON.parse(jsonFirstArm.output).task.conversationId, CONV_1);
+
+    // settings set missing value must return non-zero exit code
+    const badSet = await runCli(['settings', 'set', 'queueMode'], { env });
+    assert.equal(badSet.exitCode, 1);
+
     // 1. CLI arm conversation with custom prompt & loop mode
     const armRes = await runCli(
       ['arm', CONV_1, '--prompt', 'Допиши тесты', '--loop', 'until_done', '--max-cycles', '4', '--json'],
@@ -204,6 +221,24 @@ test('chat_injector runtime uses MutationObserver + debounce instead of scanning
     }
     await new Promise(r => setTimeout(r, 240));
     assert.equal(api.getScanCount(), 2);
+
+    // Continuous streaming mutations every 50ms for 320ms must be trailing-debounced (no mid-stream scan AND no double-scan with readState)
+    for (let i = 0; i < 6; i++) {
+      observers[0].trigger([
+        {
+          type: 'characterData',
+          target: { nodeType: 3 },
+          addedNodes: [],
+          removedNodes: [],
+        },
+      ]);
+      // Calling readState mid-stream while debounce is active must NOT bypass debounce or double-scan!
+      api.readState(9999999999);
+      await new Promise(r => setTimeout(r, 50));
+    }
+    assert.equal(api.getScanCount(), 2, 'continuous streaming mutations must defer scan via trailing debounce');
+    await new Promise(r => setTimeout(r, 240));
+    assert.equal(api.getScanCount(), 3, 'exactly ONE rescan fires once mutations settle');
 
     api.dispose();
     assert.equal(observers[0].disconnected, true);

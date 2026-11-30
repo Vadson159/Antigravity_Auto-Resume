@@ -171,7 +171,9 @@ export function createConversationReader(options = {}) {
   const dirs = options.conversationDirs || resolveConversationDirectories(options.dataDir);
   const stateDir = options.stateDir || getStateDir(options.env);
   const hookEventsPath = join(stateDir, 'hook_events.json');
+  const contextPath = join(stateDir, 'conversation_context.json');
   const cache = new Map(); // dbPath -> { key, value }
+  let contextCache = { mtimeMs: -1, size: -1, map: {} };
 
   function findDbPath(conversationId) {
     if (!conversationId || !/^[0-9a-zA-Z_-]+$/.test(conversationId)) return null;
@@ -209,11 +211,31 @@ export function createConversationReader(options = {}) {
     }
   }
 
+  function readConversationContext(conversationId) {
+    if (!conversationId) return null;
+    try {
+      const st = statSync(contextPath, { throwIfNoEntry: false });
+      if (!st?.isFile()) return null;
+      if (st.mtimeMs !== contextCache.mtimeMs || st.size !== contextCache.size) {
+        const parsed = JSON.parse(readFileSync(contextPath, 'utf8'));
+        contextCache = {
+          mtimeMs: st.mtimeMs,
+          size: st.size,
+          map: parsed?.conversations && typeof parsed.conversations === 'object' ? parsed.conversations : {},
+        };
+      }
+      return contextCache.map[conversationId] || null;
+    } catch {
+      return null;
+    }
+  }
+
   return {
     conversationDirs: dirs,
     hookEventsPath,
     findDbPath,
     inspectLocal,
     readHookEvents,
+    readConversationContext,
   };
 }

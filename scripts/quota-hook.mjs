@@ -41,6 +41,37 @@ function recordHookEvent(event) {
   renameSync(tmp, filePath);
 }
 
+function recordConversationContext(entry) {
+  const filePath = join(stateDir(), 'conversation_context.json');
+  let contexts = {};
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+    if (parsed?.conversations && typeof parsed.conversations === 'object') {
+      contexts = parsed.conversations;
+    }
+  } catch {}
+
+  const prev = contexts[entry.conversationId] || {};
+  contexts[entry.conversationId] = {
+    conversationId: entry.conversationId,
+    modelName: entry.modelName || prev.modelName || '',
+    lastUserInput: entry.lastUserInput || prev.lastUserInput || '',
+    workspacePaths: entry.workspacePaths.length ? entry.workspacePaths : (prev.workspacePaths || []),
+    updatedAtMs: Date.now(),
+  };
+
+  // Cap stored contexts to MAX_EVENTS most recently updated conversations.
+  const entries = Object.entries(contexts)
+    .sort((a, b) => (b[1]?.updatedAtMs || 0) - (a[1]?.updatedAtMs || 0))
+    .slice(0, MAX_EVENTS);
+  const trimmed = Object.fromEntries(entries);
+
+  mkdirSync(dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify({ updatedAtMs: Date.now(), conversations: trimmed }, null, 2) + '\n', 'utf8');
+  renameSync(tmp, filePath);
+}
+
 async function main() {
   const raw = await readStdin();
   let payload = null;
@@ -54,7 +85,18 @@ async function main() {
     const conversationId = String(payload.conversationId || '').trim();
     const terminationReason = String(payload.terminationReason || '').trim();
     const errorText = String(payload.error || '').trim();
+    const modelName = String(payload.modelName || '').trim();
+    const lastUserInput = String(payload.lastUserInput || '').trim().slice(0, 400);
+    const workspacePaths = Array.isArray(payload.workspacePaths) ? payload.workspacePaths : [];
     const classified = classifyQuotaError(errorText);
+
+    if (conversationId && (workspacePaths.length > 0 || lastUserInput || modelName)) {
+      try {
+        recordConversationContext({ conversationId, modelName, lastUserInput, workspacePaths });
+      } catch {
+        // Never break the agent's Stop hook lifecycle on filesystem errors.
+      }
+    }
 
     const isErrorStop = /error/i.test(terminationReason) || classified.isQuotaError;
     if (conversationId && isErrorStop && classified.isQuotaError) {
@@ -62,9 +104,9 @@ async function main() {
         recordHookEvent({
           conversationId,
           terminationReason,
-          modelName: String(payload.modelName || '').trim(),
-          lastUserInput: String(payload.lastUserInput || '').slice(0, 400),
-          workspacePaths: Array.isArray(payload.workspacePaths) ? payload.workspacePaths : [],
+          modelName,
+          lastUserInput,
+          workspacePaths,
           kind: classified.kind,
           diagnostic: classified.diagnostic,
           parsedResetAtMs: classified.resetAtMs,

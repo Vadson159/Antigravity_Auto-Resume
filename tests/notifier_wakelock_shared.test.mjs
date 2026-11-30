@@ -58,6 +58,12 @@ test('sendDesktopNotification uses native WinRT Toast on Windows without NotifyI
   // Empty inputs short-circuit safely without spawning
   assert.equal(await sendDesktopNotification('', 'Body', { platform: 'win32', execFileImpl: fakeExec }), false);
   assert.equal(calls.length, 3);
+
+  // XML 1.0 illegal control characters are stripped so WinRT XmlDocument.LoadXml never fails
+  const okCtrl = await sendDesktopNotification('Auto\x07-Resume', 'Line\x001\x01ok', { platform: 'win32', execFileImpl: fakeExec });
+  assert.equal(okCtrl, true);
+  assert.equal(calls[3].opts.env.QAR_NOTIFY_TITLE, 'Auto-Resume');
+  assert.equal(calls[3].opts.env.QAR_NOTIFY_BODY, 'Line1ok');
 });
 
 test('webhook provider detection, request formatting (Telegram/Discord/Slack/ntfy/Generic), and Cyrillic safety', async () => {
@@ -68,11 +74,12 @@ test('webhook provider detection, request formatting (Telegram/Discord/Slack/ntf
   assert.equal(detectWebhookProvider('https://example.com/hook'), 'generic');
   assert.equal(detectWebhookProvider('https://custom.ntfy.local/topic', 'ntfy'), 'ntfy');
 
-  // Telegram payload includes chat_id
+  // Telegram payload includes chat_id and auto-appends /sendMessage if omitted on base bot URL
   const tgReq = buildWebhookRequest('telegram', 'Auto-Resume', 'Resumed!', {
-    url: 'https://api.telegram.org/bot123/sendMessage',
+    url: 'https://api.telegram.org/bot123:ABC',
     chatId: '-10012345',
   });
+  assert.equal(tgReq.url, 'https://api.telegram.org/bot123:ABC/sendMessage');
   const tgBody = JSON.parse(tgReq.body);
   assert.equal(tgBody.chat_id, '-10012345');
   assert.ok(tgBody.text.includes('Resumed!'));
@@ -126,6 +133,23 @@ test('webhook provider detection, request formatting (Telegram/Discord/Slack/ntf
   assert.equal(res.webhook.ok, true);
   assert.equal(res.webhook.provider, 'ntfy');
   assert.equal(webhookCalls.length, 1);
+
+  // low_quota and git_guard_paused still trigger desktop alerts even when notifyOnResume is false
+  let lowQuotaDesktop = false;
+  await dispatchNotification('Low Quota', '10%', {
+    settings: { notifyOnResume: false, lowQuotaWarningEnabled: true },
+    event: 'low_quota',
+    desktopNotifyImpl: async () => { lowQuotaDesktop = true; return true; },
+  });
+  assert.equal(lowQuotaDesktop, true);
+
+  let gitGuardDesktop = false;
+  await dispatchNotification('Git Guard', 'Branch changed', {
+    settings: { notifyOnResume: false, gitGuardEnabled: true },
+    event: 'git_guard_paused',
+    desktopNotifyImpl: async () => { gitGuardDesktop = true; return true; },
+  });
+  assert.equal(gitGuardDesktop, true);
 });
 
 test('wake_lock selects platform-specific command and manages lifecycle cleanly', () => {

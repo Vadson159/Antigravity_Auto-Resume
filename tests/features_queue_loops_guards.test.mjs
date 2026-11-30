@@ -496,4 +496,174 @@ test('Burn Rate prediction, early low-quota warning, Wake Lock lifecycle, and pr
   assert.equal(expandResumePrompt('Work on {lastTask}', { title: 'My Chat' }), 'Work on My Chat');
   assert.equal(expandResumePrompt('Work on {lastTask}', {}), 'Work on the current task');
   assert.equal(expandResumePrompt('', {}), 'Continue from where you left off.');
+
+  // 5. Burn rate trims leading flat idle plateau so 20m idle does not dilute an active 5m burn by 5x
+  const plateauSamples = [
+    { atMs: T0, remainingFraction: 1.0, remainingPct: 100, resetAtMs: RESET_5H },
+    { atMs: T0 + 10 * 60_000, remainingFraction: 1.0, remainingPct: 100, resetAtMs: RESET_5H },
+    { atMs: T0 + 20 * 60_000, remainingFraction: 1.0, remainingPct: 100, resetAtMs: RESET_5H },
+    { atMs: T0 + 21 * 60_000, remainingFraction: 0.90, remainingPct: 90, resetAtMs: RESET_5H },
+    { atMs: T0 + 25 * 60_000, remainingFraction: 0.50, remainingPct: 50, resetAtMs: RESET_5H },
+  ];
+  const brPlateau = computeBurnRate(plateauSamples, T0 + 25 * 60_000, RESET_5H);
+  assert.ok(brPlateau);
+  assert.equal(brPlateau.etaMinutes, 5);
+});
+
+test('regressions: updateTask group switch does not spuriously fire, loop preserves weekly window, and Stop hook context backfills UI-armed tasks', async () => {
+  const T0 = Date.parse('2026-11-30T15:00:00Z');
+  const RESET_5H = T0 + 3600_000;
+  const RESET_WK = T0 + 2 * 86400_000;
+  const h = makeHarness(T0);
+
+  try {
+    h.settingsStore.update({ keepAwakeOn5h: true, notifyOnResume: true });
+    h.setGroups([
+      { displayName: 'Gemini Models', buckets: [{ window: '5h', remainingFraction: 0, resetTime: new Date(RESET_5H).toISOString() }] },
+      { displayName: 'Claude & GPT Models', buckets: [{ window: '5h', remainingFraction: 0.75, resetTime: new Date(RESET_5H).toISOString() }] },
+    ]);
+
+    // 1. Arm CONV_A on exhausted Gemini (0%), then switch quotaGroup to healthy Claude (75%) -> must NOT spuriously fire!
+    await h.scheduler.arm(CONV_A, { modelName: 'Gemini 4 Neon', resumePrompt: 'Keep custom prompt' });
+    assert.equal(h.scheduler.getState().tasks[CONV_A].armedWithExhaustedQuota, true);
+    h.scheduler.updateTask(CONV_A, { quotaGroup: 'Claude & GPT Models', priority: 0 });
+    const afterSwitch = h.scheduler.getState().tasks[CONV_A];
+    assert.equal(afterSwitch.quotaGroup, 'Claude & GPT Models');
+    assert.equal(afterSwitch.armedWithExhaustedQuota, false);
+    assert.equal(afterSwitch.status, 'standby');
+    assert.equal(h.isWakeActive(), false, 'wake lock releases even when priority is also updated');
+    await h.scheduler.tick();
+    assert.equal(h.sentMessages.length, 0);
+
+    // Re-arming without resumePrompt must preserve the existing custom prompt
+    await h.scheduler.arm(CONV_A, { loopMode: 'until_done', maxCycles: 3 });
+    assert.equal(h.scheduler.getState().tasks[CONV_A].resumePrompt, 'Keep custom prompt');
+
+    // 2. Loop mode (until_done) resuming after a WEEKLY reset must report weekly (not 5h/none) in notification & meta!
+    h.setGroups([
+      {
+        displayName: 'Gemini Models',
+        buckets: [
+          { window: '5h', remainingFraction: 0.5, resetTime: new Date(RESET_5H).toISOString() },
+          { window: 'weekly', remainingFraction: 0, resetTime: new Date(RESET_WK).toISOString() },
+        ],
+      },
+    ]);
+    await h.scheduler.arm(CONV_B, { modelName: 'Gemini 4 Neon', loopMode: 'until_done', maxCycles: 3 });
+    h.setNow(RESET_WK + 20_000);
+    h.setGroups([
+      {
+        displayName: 'Gemini Models',
+        buckets: [
+          { window: '5h', remainingFraction: 1, resetTime: new Date(RESET_WK + 5 * 3600_000).toISOString() },
+          { window: 'weekly', remainingFraction: 1, resetTime: new Date(RESET_WK + 7 * 86400_000).toISOString() },
+        ],
+      },
+    ]);
+    await h.scheduler.tick();
+    assert.equal(h.sentMessages.length, 1);
+    assert.equal(h.scheduler.getState().tasks[CONV_B].status, 'standby');
+    const resumeNotif = h.notifications.find(n => n.meta?.event === 'resumed');
+    assert.ok(resumeNotif);
+    assert.equal(resumeNotif.meta.meta.blockingWindow, 'weekly');
+    assert.ok(resumeNotif.body.includes('weekly'));
+
+    // 3. observeQuotaHit arriving AFTER UI arming backfills workspacePaths, gitBaseline, and lastUserInput!
+    const repoDir = mkdtempSync(join(tmpdir(), 'qar-backfill-'));
+    try {
+      const git = (...args) => execFileSync('git', ['-C', repoDir, ...args], { encoding: 'utf8', stdio: 'pipe' });
+      git('init', '-b', 'main');
+      git('config', 'user.name', 'Test');
+      git('config', 'user.email', 'test@example.com');
+      writeFileSync(join(repoDir, 'x.txt'), '1\n');
+      git('add', 'x.txt');
+      git('commit', '-m', 'init');
+
+      h.setNow(T0);
+      h.setGroups([{ displayName: 'Gemini Models', buckets: [{ window: '5h', remainingFraction: 0, resetTime: new Date(RESET_5H).toISOString() }] }]);
+      await h.scheduler.arm(CONV_C, { modelName: 'Gemini 4 Neon', resumePrompt: 'Do: {lastTask}' });
+      assert.deepEqual(h.scheduler.getState().tasks[CONV_C].gitBaseline, []);
+
+      // Stop hook arrives slightly later with workspacePaths & lastUserInput
+      await h.scheduler.observeQuotaHit(CONV_C, {
+        errorText: 'You have reached your 5-hour quota limit.',
+        workspacePaths: [repoDir],
+        lastUserInput: 'Refactor billing module',
+        source: 'stop_hook',
+        recordedAtMs: T0 + 500,
+      });
+      const enriched = h.scheduler.getState().tasks[CONV_C];
+      assert.equal(enriched.lastUserInput, 'Refactor billing module');
+      assert.equal(enriched.gitBaseline.length, 1);
+      assert.equal(enriched.gitBaseline[0].branch, 'main');
+    } finally {
+      rmSync(repoDir, { recursive: true, force: true });
+    }
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('Stop hook normal turn caches conversation context for UI-armed Git Guard & {lastTask}, and git_guard handles unborn/detached repos', async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'qar-ctx-'));
+  const repoDir = mkdtempSync(join(tmpdir(), 'qar-git2-'));
+  const { execFile } = await import('node:child_process');
+  const { pathToFileURL } = await import('node:url');
+  const { createConversationReader } = await import('../sidecars/quota_auto_resume/conversation_reader.mjs');
+
+  try {
+    const git = (...args) => execFileSync('git', ['-C', repoDir, ...args], { encoding: 'utf8', stdio: 'pipe' });
+    git('init', '-b', 'main');
+    git('config', 'user.name', 'Test');
+    git('config', 'user.email', 'test@example.com');
+
+    // Unborn repo (0 commits) via file:/// URI
+    const unbornBase = await captureGitBaseline([pathToFileURL(repoDir).href]);
+    assert.equal(unbornBase.length, 1);
+    assert.equal(unbornBase[0].branch, 'main');
+    assert.equal(unbornBase[0].commit, '(initial)');
+
+    // First commit triggers new_commits
+    writeFileSync(join(repoDir, 'f.txt'), 'a\n');
+    git('add', 'f.txt');
+    git('commit', '-m', 'c1');
+    const c1Check = await checkGitBaselineChanged(unbornBase);
+    assert.equal(c1Check.changed, true);
+    assert.equal(c1Check.reason, 'new_commits');
+
+    // Detached HEAD triggers branch_changed
+    const b1 = await captureGitBaseline([repoDir]);
+    const sha = git('rev-parse', 'HEAD').trim();
+    git('checkout', '--detach', sha);
+    const detCheck = await checkGitBaselineChanged(b1);
+    assert.equal(detCheck.changed, true);
+    assert.equal(detCheck.reason, 'branch_changed');
+    assert.equal(detCheck.newBranch, '(detached)');
+
+    // Normal non-error Stop hook records conversation_context.json (not hook_events.json)
+    const hookPath = join(process.cwd(), 'scripts', 'quota-hook.mjs');
+    const child = execFile(process.execPath, [hookPath], {
+      env: { ...process.env, QUOTA_AUTO_RESUME_STATE_DIR: stateDir },
+    });
+    child.stdin.end(JSON.stringify({
+      conversationId: CONV_A,
+      terminationReason: 'NORMAL',
+      modelName: 'Gemini 4 Neon',
+      lastUserInput: 'Implement caching layer',
+      workspacePaths: [repoDir],
+    }));
+    await new Promise((resolve, reject) => {
+      child.on('error', reject);
+      child.on('close', code => (code === 0 ? resolve() : reject(new Error(`exit ${code}`))));
+    });
+
+    const reader = createConversationReader({ stateDir, conversationDirs: [] });
+    assert.equal(reader.readHookEvents().length, 0);
+    const ctx = reader.readConversationContext(CONV_A);
+    assert.equal(ctx.lastUserInput, 'Implement caching layer');
+    assert.deepEqual(ctx.workspacePaths, [repoDir]);
+  } finally {
+    rmSync(stateDir, { recursive: true, force: true });
+    rmSync(repoDir, { recursive: true, force: true });
+  }
 });

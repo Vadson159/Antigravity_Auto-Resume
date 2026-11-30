@@ -158,6 +158,7 @@ export function createSidecarRuntime(options = {}) {
         const convId = resolveConvId(data);
         const task = await scheduler.arm(convId, {
           projectId: resolveProjectId(data),
+          title: data.title || '',
           modelName: data.modelName || activeModelByConv.get(convId) || '',
           quotaGroup: data.quotaGroup || '',
           resumePrompt: data.resumePrompt,
@@ -219,7 +220,7 @@ export function createSidecarRuntime(options = {}) {
       },
 
       '/api/settings': (data = {}) => {
-        const hasPatch = data && typeof data === 'object' && Object.keys(data).length > 0;
+        const hasPatch = Boolean(data && typeof data === 'object' && !Array.isArray(data) && Object.keys(data).length > 0);
         const result = hasPatch ? settingsStore.update(data) : settingsStore.read();
         if (hasPatch) {
           scheduler.updateWakeLock(result);
@@ -325,6 +326,9 @@ export function createSidecarRuntime(options = {}) {
           } catch {
             return sendJson(400, { ok: false, error: 'Invalid JSON' });
           }
+          if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+            return sendJson(400, { ok: false, error: 'JSON body must be an object' });
+          }
         }
         try {
           const result = await handler(payload);
@@ -380,10 +384,22 @@ export function createSidecarRuntime(options = {}) {
     });
 
     let controlServer = null;
+    let stopped = false;
+    let controlServerPromise = null;
     if (options.enableControlServer !== false) {
-      void startControlServer()
-        .then(srv => { controlServer = srv; })
-        .catch(err => console.error('[quota-auto-resume] control server error:', err?.message || err));
+      controlServerPromise = startControlServer()
+        .then(async srv => {
+          if (stopped) {
+            await srv.close();
+            return null;
+          }
+          controlServer = srv;
+          return srv;
+        })
+        .catch(err => {
+          console.error('[quota-auto-resume] control server error:', err?.message || err);
+          return null;
+        });
     }
 
     // Warm quota snapshot and start wall-clock scheduler loop.
@@ -395,9 +411,12 @@ export function createSidecarRuntime(options = {}) {
 
     return {
       stop: async () => {
+        stopped = true;
         clearInterval(schedTimer);
         wakeLock.dispose();
+        if (controlServerPromise) await controlServerPromise.catch(() => {});
         await controlServer?.close?.();
+        controlServer = null;
         await chatInjector?.stop();
       },
     };

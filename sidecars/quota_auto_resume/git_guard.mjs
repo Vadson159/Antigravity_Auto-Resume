@@ -36,42 +36,48 @@ export function parseGitPorcelainV2Branch(stdout) {
   return { branch, commit };
 }
 
-export function inspectGitPath(rawPath, { execFileImpl = execFile, existsSyncImpl = existsSync, statSyncImpl = statSync, timeout = 2500 } = {}) {
-  const normalized = normalizeWorkspacePath(rawPath);
-  if (!normalized) return Promise.resolve(null);
-
-  let targetDir = normalized;
-  try {
-    if (!existsSyncImpl(targetDir)) return Promise.resolve(null);
-    const st = statSyncImpl(targetDir);
-    if (!st.isDirectory()) targetDir = dirname(targetDir);
-  } catch {
-    return Promise.resolve(null);
-  }
-
+function runGitCmd(args, { execFileImpl, timeout }) {
   return new Promise(resolvePromise => {
     execFileImpl(
       'git',
-      ['-C', targetDir, 'status', '--porcelain=v2', '--branch', '-uno'],
-      { encoding: 'utf8', windowsHide: true, timeout, maxBuffer: 512 * 1024 },
+      args,
+      { encoding: 'utf8', windowsHide: true, timeout, maxBuffer: 64 * 1024 },
       (err, stdout) => {
         if (err) {
           resolvePromise(null);
           return;
         }
-        const parsed = parseGitPorcelainV2Branch(stdout);
-        if (!parsed) {
-          resolvePromise(null);
-          return;
-        }
-        resolvePromise({
-          path: targetDir,
-          branch: parsed.branch,
-          commit: parsed.commit,
-        });
+        resolvePromise(String(stdout || '').trim());
       },
     );
   });
+}
+
+export async function inspectGitPath(rawPath, { execFileImpl = execFile, existsSyncImpl = existsSync, statSyncImpl = statSync, timeout = 2500 } = {}) {
+  const normalized = normalizeWorkspacePath(rawPath);
+  if (!normalized) return null;
+
+  let targetDir = normalized;
+  try {
+    if (!existsSyncImpl(targetDir)) return null;
+    const st = statSyncImpl(targetDir);
+    if (!st.isDirectory()) targetDir = dirname(targetDir);
+  } catch {
+    return null;
+  }
+
+  // Read only .git/HEAD and its target ref (O(1), never scans working tree files or hits maxBuffer).
+  const [symBranch, headCommit] = await Promise.all([
+    runGitCmd(['-C', targetDir, 'symbolic-ref', '--short', 'HEAD'], { execFileImpl, timeout }),
+    runGitCmd(['-C', targetDir, 'rev-parse', '--verify', 'HEAD'], { execFileImpl, timeout }),
+  ]);
+
+  if (!symBranch && !headCommit) return null;
+  return {
+    path: targetDir,
+    branch: symBranch || '(detached)',
+    commit: headCommit || '(initial)',
+  };
 }
 
 export async function captureGitBaseline(workspacePaths = [], options = {}) {

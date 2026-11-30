@@ -381,16 +381,19 @@ export function createResumeScheduler({
     });
     if (!timing.quotaLimitReached) return false;
 
+    const savedCtx = conversationReader?.readConversationContext?.(task.conversationId) || null;
     const mergedWorkspacePaths = normalizeWorkspacePaths([
       ...(effectiveSignal?.workspacePaths || []),
       ...(task.workspacePaths || []),
+      ...(savedCtx?.workspacePaths || []),
     ]);
     if (mergedWorkspacePaths.length > 0) {
       task.workspacePaths = mergedWorkspacePaths;
       task.gitBaseline = await captureGitBaselineFn(mergedWorkspacePaths).catch(() => []);
     }
-    if (effectiveSignal?.lastUserInput) {
-      task.lastUserInput = String(effectiveSignal.lastUserInput).trim().slice(0, 400);
+    const freshLastInput = effectiveSignal?.lastUserInput || savedCtx?.lastUserInput || '';
+    if (freshLastInput) {
+      task.lastUserInput = String(freshLastInput).trim().slice(0, 400);
     }
 
     task.modelName = effectiveModel;
@@ -474,6 +477,35 @@ export function createResumeScheduler({
     }
 
     const existingTask = state.tasks[conversationId];
+    if (existingTask) {
+      let enriched = false;
+      if (merged.title && !existingTask.title) {
+        existingTask.title = merged.title;
+        enriched = true;
+      }
+      if (merged.lastUserInput && !existingTask.lastUserInput) {
+        existingTask.lastUserInput = merged.lastUserInput;
+        enriched = true;
+      }
+      if (merged.workspacePaths.length > 0) {
+        const combinedPaths = normalizeWorkspacePaths([
+          ...(existingTask.workspacePaths || []),
+          ...merged.workspacePaths,
+        ]);
+        if (combinedPaths.length !== (existingTask.workspacePaths || []).length) {
+          existingTask.workspacePaths = combinedPaths;
+          enriched = true;
+        }
+        if (!Array.isArray(existingTask.gitBaseline) || existingTask.gitBaseline.length === 0) {
+          existingTask.gitBaseline = await captureGitBaselineFn(combinedPaths).catch(() => []);
+          enriched = true;
+        }
+      }
+      if (enriched) {
+        existingTask.updatedAtMs = nowMs;
+        saveState();
+      }
+    }
     if (existingTask && !existingTask.quotaLimitReached) {
       const freshness = isFreshForStandby(existingTask, merged, localSnap, nowMs);
       if (freshness.any) {
@@ -502,7 +534,8 @@ export function createResumeScheduler({
         const isWeeklyLimit =
           preview.blockingWindow === 'weekly' ||
           preview.blockingWindow === 'both' ||
-          merged.windowHint === 'weekly';
+          merged.windowHint === 'weekly' ||
+          localSnap?.quotaError?.windowHint === 'weekly';
         if (isWeeklyLimit) {
           return merged;
         }
@@ -532,6 +565,7 @@ export function createResumeScheduler({
     const settings = settingsStore.read();
     const quotaSnap = await quotaTracker.getSnapshot(false);
     const localSnap = conversationReader?.inspectLocal(conversationId, nowMs) || null;
+    const savedCtx = conversationReader?.readConversationContext?.(conversationId) || null;
     const rawSignal = observedQuotaHits.get(conversationId) || null;
     const signal = isSignalActive(rawSignal, localSnap, nowMs) ? rawSignal : null;
 
@@ -540,21 +574,23 @@ export function createResumeScheduler({
       meta = await getConversationMeta?.(conversationId).catch(() => null);
     }
 
+    const prev = state.tasks[conversationId];
     const modelName = String(
-      opts.modelName || localSnap?.modelDisplayName || signal?.modelName || '',
+      opts.modelName || localSnap?.modelDisplayName || signal?.modelName || savedCtx?.modelName || prev?.modelName || '',
     ).trim();
 
     const timing = resolveInitialTiming({
       quotaGroups: quotaSnap.groups,
       modelName,
-      preferredGroup: opts.quotaGroup || '',
+      preferredGroup: opts.quotaGroup || prev?.quotaGroup || '',
       signal: signal || buildLocalErrorSignal(localSnap),
       nowMs,
     });
 
     const isStandby = !timing.quotaLimitReached;
-    const resumePrompt = String(opts.resumePrompt || settings.resumePrompt || 'Continue from where you left off.').trim();
-    const prev = state.tasks[conversationId];
+    const resumePrompt = String(
+      opts.resumePrompt || prev?.resumePrompt || settings.resumePrompt || 'Continue from where you left off.',
+    ).trim();
 
     const existingPriorities = Object.values(state.tasks)
       .filter(t => t && t.conversationId !== conversationId && Number.isFinite(t.priority))
@@ -574,13 +610,14 @@ export function createResumeScheduler({
     const workspacePaths = normalizeWorkspacePaths([
       ...(opts.workspacePaths || []),
       ...(signal?.workspacePaths || []),
+      ...(savedCtx?.workspacePaths || []),
       ...(prev?.workspacePaths || []),
     ]);
     const gitBaseline = workspacePaths.length > 0
       ? await captureGitBaselineFn(workspacePaths).catch(() => [])
       : (prev?.gitBaseline || []);
     const lastUserInput = String(
-      opts.lastUserInput || signal?.lastUserInput || prev?.lastUserInput || '',
+      opts.lastUserInput || signal?.lastUserInput || savedCtx?.lastUserInput || prev?.lastUserInput || '',
     ).trim().slice(0, 400);
 
     const task = {
@@ -699,6 +736,8 @@ export function createResumeScheduler({
     }
     if (typeof patch.quotaGroup === 'string' && patch.quotaGroup.trim()) {
       const snap = quotaTracker.getCached();
+      const groupChanged = patch.quotaGroup.trim().toLowerCase() !== String(task.quotaGroup || '').trim().toLowerCase()
+        && patch.quotaGroup.trim().toLowerCase() !== String(task.quotaGroupShort || '').trim().toLowerCase();
       const matched = matchQuotaGroup(snap.groups, task.modelName, patch.quotaGroup);
       if (matched) {
         const blocking = evaluateGroupBlocking(matched, now());
@@ -710,6 +749,22 @@ export function createResumeScheduler({
           if (task.status === 'standby') task.status = 'waiting';
           task.blockingWindow = blocking.blockingWindow;
           task.targetResetAtMs = blocking.targetResetAtMs;
+        } else if (groupChanged) {
+          // Never carry the old group's exhaustion flag onto a healthy group (prevents spurious quota_refreshed_early).
+          task.armedWithExhaustedQuota = false;
+          if (!task.lastErrorText) {
+            task.quotaLimitReached = false;
+            if (task.status !== 'paused') task.status = 'standby';
+            task.blockingWindow = 'none';
+            task.targetResetAtMs = null;
+          } else {
+            task.targetResetAtMs = blocking.targetResetAtMs || null;
+            task.blockingWindow = blocking.bucket5h?.resetAtMs === blocking.targetResetAtMs
+              ? '5h'
+              : blocking.bucketWeekly?.resetAtMs === blocking.targetResetAtMs
+                ? 'weekly'
+                : '5h';
+          }
         }
       } else {
         task.quotaGroup = patch.quotaGroup.trim().slice(0, 120);
@@ -718,6 +773,7 @@ export function createResumeScheduler({
     }
     if (patch.priority !== undefined && Number.isFinite(Number(patch.priority))) {
       reorderTask(conversationId, Number(patch.priority));
+      updateWakeLock();
       return state.tasks[conversationId] || task;
     }
     task.updatedAtMs = now();
@@ -799,6 +855,7 @@ export function createResumeScheduler({
       const completedCycle = (task.cyclesCompleted || 0) + 1;
       const maxCycles = task.loopMode === 'until_done' ? clampCycles(task.maxCycles, settings.defaultMaxCycles || 3) : 1;
       const shouldContinueLoop = task.loopMode === 'until_done' && completedCycle < maxCycles;
+      const prevBlockingWindow = task.blockingWindow;
 
       state.stats = state.stats || { totalResumed: 0, totalSavedWaitMs: 0 };
       state.stats.totalResumed += 1;
@@ -816,7 +873,7 @@ export function createResumeScheduler({
         title: task.title,
         modelName: task.modelName,
         quotaGroup: task.quotaGroupShort || task.quotaGroup,
-        blockingWindow: task.blockingWindow,
+        blockingWindow: prevBlockingWindow,
         resumePrompt: promptToSend,
         status: 'resumed',
         reason,
@@ -854,15 +911,16 @@ export function createResumeScheduler({
 
       if (settings.notifyOnResume || (settings.webhookEnabled && settings.webhookUrl)) {
         const cycleLabel = task.loopMode === 'until_done' ? ` (cycle ${completedCycle}/${maxCycles})` : '';
+        const winText = prevBlockingWindow === 'weekly' || prevBlockingWindow === 'both' ? 'weekly' : '5h';
         void notify(
           'Auto-Resume',
-          `Resumed "${task.title || task.conversationId.slice(0, 8)}" after ${task.blockingWindow === 'weekly' ? 'weekly' : '5h'} quota reset${cycleLabel}.`,
+          `Resumed "${task.title || task.conversationId.slice(0, 8)}" after ${winText} quota reset${cycleLabel}.`,
           {
             event: 'resumed',
             meta: {
               conversationId: task.conversationId,
               title: task.title,
-              blockingWindow: task.blockingWindow,
+              blockingWindow: prevBlockingWindow,
               cycle: completedCycle,
               maxCycles,
               waitMs,

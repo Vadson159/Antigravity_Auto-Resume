@@ -29,7 +29,20 @@ export function computeBurnRate(samples = [], nowMs = Date.now(), resetAtMs = nu
     }
   }
 
-  const active = inWindow.slice(startIdx);
+  const postReset = inWindow.slice(startIdx);
+  if (postReset.length < 2) return null;
+
+  // Trim any flat leading idle plateau before consumption actually started so 20m of idle 100%
+  // does not dilute an active 5-minute burn rate by 5x.
+  let burnStartIdx = 0;
+  for (let i = 1; i < postReset.length; i++) {
+    if (postReset[i].remainingFraction < postReset[i - 1].remainingFraction - 0.001) {
+      burnStartIdx = i - 1;
+      break;
+    }
+  }
+
+  const active = postReset.slice(burnStartIdx);
   if (active.length < 2) return null;
 
   const first = active[0];
