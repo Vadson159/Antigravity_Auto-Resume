@@ -683,4 +683,110 @@ test('legacy state file without quotaLimitReached normalizes non-exhausted armed
   }
 });
 
+test('autoArmByDefault on 429 individual quota error with compact duration waits until parsed reset + buffer without premature spam', async () => {
+  const T0 = Date.parse('2026-11-30T22:10:00Z');
+  const EXPECTED_SEC = 2 * 3600 + 50 * 60 + 56;
+  const INDIVIDUAL_RESET = T0 + EXPECTED_SEC * 1000;
+  const LS_BUCKET_RESET = T0 + 4 * 3600_000 + 50 * 60_000; // > 30m after INDIVIDUAL_RESET
+  const RESET_WK = T0 + 4 * 86400_000;
+  const h = makeHarness(T0);
+
+  try {
+    h.settingsStore.update({ autoArmByDefault: true, resetBufferSec: 15 });
+    h.setGroups([
+      {
+        displayName: 'Gemini Models',
+        description: 'Models within this group: Gemini 4 Neon, Gemini 4 Hydrogen, Gemini 3.8 Flash',
+        buckets: [
+          { window: '5h', remainingFraction: 0.65, resetTime: new Date(LS_BUCKET_RESET).toISOString() },
+          { window: 'weekly', remainingFraction: 0.85, resetTime: new Date(RESET_WK).toISOString() },
+        ],
+      },
+    ]);
+
+    await h.scheduler.observeQuotaHit(CONV_ID, {
+      errorText:
+        'RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h50m56s.',
+      modelName: 'gemini-4-neon-xhigh',
+      source: 'stop_hook',
+      recordedAtMs: T0,
+    });
+
+    const armed = h.scheduler.getState().tasks[CONV_ID];
+    assert.ok(armed);
+    assert.equal(armed.status, 'waiting');
+    assert.equal(armed.armedWithExhaustedQuota, false);
+    assert.equal(armed.targetResetAtMs, INDIVIDUAL_RESET);
+
+    // Repeated 5s ticks immediately after arming must NOT fire prematurely
+    for (const offsetMs of [5_000, 10_000, 60_000, 3600_000]) {
+      h.setNow(T0 + offsetMs);
+      await h.scheduler.tick();
+      assert.equal(h.sentMessages.length, 0);
+      assert.equal(h.scheduler.getState().tasks[CONV_ID]?.status, 'waiting');
+    }
+
+    // Even if the unrelated LS 5h bucket rolls forward mid-wait, must still wait for INDIVIDUAL_RESET
+    h.setNow(T0 + 2 * 3600_000);
+    h.setGroups([
+      {
+        displayName: 'Gemini Models',
+        buckets: [
+          { window: '5h', remainingFraction: 1, resetTime: new Date(LS_BUCKET_RESET + 5 * 3600_000).toISOString() },
+          { window: 'weekly', remainingFraction: 0.85, resetTime: new Date(RESET_WK).toISOString() },
+        ],
+      },
+    ]);
+    await h.scheduler.tick();
+    assert.equal(h.sentMessages.length, 0);
+
+    // Inside 15s buffer after INDIVIDUAL_RESET -> still waiting
+    h.setNow(INDIVIDUAL_RESET + 5_000);
+    await h.scheduler.tick();
+    assert.equal(h.sentMessages.length, 0);
+
+    // Past INDIVIDUAL_RESET + 15s buffer -> resumes exactly once!
+    h.setNow(INDIVIDUAL_RESET + 16_000);
+    await h.scheduler.tick();
+    assert.equal(h.sentMessages.length, 1);
+    assert.equal(h.scheduler.getState().tasks[CONV_ID], undefined);
+    assert.equal(h.scheduler.getState().history[0].reason, 'quota_refreshed');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('Stop hook parses real compact 429 durations including 0s trailing seconds', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qar-hook-compact-'));
+  try {
+    const hookPath = join(process.cwd(), 'scripts', 'quota-hook.mjs');
+    const payload = JSON.stringify({
+      conversationId: CONV_ID,
+      terminationReason: 'ERROR',
+      error:
+        'generating and executing: transport error (ResourceExhausted, HTTP 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h49m0s.',
+      modelName: 'gemini-4-neon-xhigh',
+    });
+
+    const beforeMs = Date.now();
+    const child = execFile(process.execPath, [hookPath], {
+      env: { ...process.env, QUOTA_AUTO_RESUME_STATE_DIR: dir },
+    });
+    child.stdin.end(payload);
+    await new Promise((resolve, reject) => {
+      child.on('error', reject);
+      child.on('close', code => (code === 0 ? resolve() : reject(new Error(`exit ${code}`))));
+    });
+
+    const { readFileSync } = await import('node:fs');
+    const saved = JSON.parse(readFileSync(join(dir, 'hook_events.json'), 'utf8'));
+    assert.equal(saved.events.length, 1);
+    assert.equal(saved.events[0].retryAfterSec, 2 * 3600 + 49 * 60);
+    assert.equal(saved.events[0].windowHint, '5h');
+    assert.ok(saved.events[0].parsedResetAtMs >= beforeMs + (2 * 3600 + 49 * 60) * 1000 - 1000);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 

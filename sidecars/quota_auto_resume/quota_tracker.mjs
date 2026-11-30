@@ -128,7 +128,7 @@ export function normalizeQuotaGroups(rawGroups = []) {
       if (!g || typeof g !== 'object') return null;
       const displayName = String(g.displayName || '').trim();
       const description = String(g.description || '').trim();
-      const descMatch = description.match(/models within this group:\s*([^\n.]+)/i);
+      const descMatch = description.match(/models within this group:\s*((?:\.(?=\d)|[^\r\n.])+)/i);
       const modelsInGroup = descMatch
         ? descMatch[1].split(',').map(s => s.trim().toLowerCase()).filter(Boolean)
         : [];
@@ -377,15 +377,33 @@ export function checkQuotaReadyForResume(groups, {
   }
 
   // The group now reports remainingFraction > 0 on BOTH 5h and weekly!
-  // If we had an explicit timer that hasn't elapsed yet, only fire early when:
-  // - the bucket's resetTime rolled forward into a brand-new window (> 30m past old target), OR
-  // - quota was genuinely exhausted (0%) at arm time and jumped above 5% (early reset / clock skew).
+  // If we had an explicit timer that hasn't elapsed yet, only fire early when
+  // the LS bucket was genuinely exhausted (0%) at arm time AND either:
+  // - the exhausted bucket's resetTime rolled forward into a brand-new window (> 30m past old target), OR
+  // - the exhausted bucket jumped above 5% (early reset / clock skew).
+  // Tasks armed from a 429/individual quota error while the LS bucket stayed > 0%
+  // (armedWithExhaustedQuota === false) must wait strictly until previousTargetResetAtMs + bufferMs.
   if (previousTargetResetAtMs && nowMs < previousTargetResetAtMs) {
-    const relevantBucket = previousBlockingWindow === 'weekly' ? group.bucketWeekly : group.bucket5h;
-    const rolledForward = Boolean(relevantBucket?.resetAtMs && relevantBucket.resetAtMs > previousTargetResetAtMs + 30 * 60 * 1000);
-    const clearlyRefreshed = Boolean(armedWithExhaustedQuota && relevantBucket && relevantBucket.remainingFraction >= 0.05);
-    if (rolledForward || clearlyRefreshed) {
-      return { ready: true, reason: 'quota_refreshed_early', blockingWindow: 'none', targetResetAtMs: previousTargetResetAtMs, group };
+    if (armedWithExhaustedQuota) {
+      const relevantBucket = previousBlockingWindow === 'weekly' || previousBlockingWindow === 'both'
+        ? (group.bucketWeekly || group.bucket5h)
+        : previousBlockingWindow === '5h'
+          ? group.bucket5h
+          : null;
+      const bothOk = previousBlockingWindow !== 'both' || !group.bucket5h || group.bucket5h.remainingFraction >= 0.05;
+      const rolledForward = Boolean(
+        relevantBucket?.resetAtMs &&
+        relevantBucket.resetAtMs > previousTargetResetAtMs + 30 * 60 * 1000 &&
+        bothOk,
+      );
+      const clearlyRefreshed = Boolean(
+        relevantBucket &&
+        relevantBucket.remainingFraction >= 0.05 &&
+        bothOk,
+      );
+      if (rolledForward || clearlyRefreshed) {
+        return { ready: true, reason: 'quota_refreshed_early', blockingWindow: 'none', targetResetAtMs: previousTargetResetAtMs, group };
+      }
     }
     return {
       ready: false,

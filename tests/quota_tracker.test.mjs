@@ -161,3 +161,110 @@ test('checkQuotaReadyForResume never fires when quotaLimitReached is false even 
   assert.equal(noTimer.ready, false);
   assert.equal(noTimer.reason, 'no_timer');
 });
+
+test('normalizeQuotaGroups preserves decimal model versions and full model lists in description', () => {
+  const groups = normalizeQuotaGroups([
+    {
+      displayName: 'Gemini Models',
+      description: 'Models within this group: Gemini 4 Neon, Gemini 4 Hydrogen, Gemini 3.8 Flash. Shared 5h/weekly pool.',
+      buckets: [{ window: '5h', remainingFraction: 0.5, resetTime: IN_2H }],
+    },
+    {
+      displayName: 'Claude & GPT Models',
+      description: 'Models within this group: Claude Opus 5.5, Claude Sonnet 5.5, GPT-OSS 120B',
+      buckets: [{ window: '5h', remainingFraction: 0.7, resetTime: IN_2H }],
+    },
+    {
+      displayName: 'Versioned Models',
+      description: 'Models within this group: Model 1.2.3, Model 4.5.\nResets periodically.',
+      buckets: [{ window: '5h', remainingFraction: 0.9, resetTime: IN_2H }],
+    },
+  ]);
+
+  assert.deepEqual(groups[0].modelsInGroup, ['gemini 4 neon', 'gemini 4 hydrogen', 'gemini 3.8 flash']);
+  assert.deepEqual(groups[1].modelsInGroup, ['claude opus 5.5', 'claude sonnet 5.5', 'gpt-oss 120b']);
+  assert.deepEqual(groups[2].modelsInGroup, ['model 1.2.3', 'model 4.5']);
+
+  assert.equal(matchQuotaGroup(groups, 'GPT-OSS 120B').displayName, 'Claude & GPT Models');
+  assert.equal(matchQuotaGroup(groups, 'Claude Sonnet 5.5 (High)').displayName, 'Claude & GPT Models');
+  assert.equal(matchQuotaGroup(groups, 'Gemini 3.8 Flash').displayName, 'Gemini Models');
+});
+
+test('checkQuotaReadyForResume does not fire quota_refreshed_early when armedWithExhaustedQuota is false', () => {
+  const individualResetMs = NOW + (2 * 3600 + 50 * 60 + 56) * 1000;
+  const longerBucketResetMs = NOW + 4 * 3600_000 + 50 * 60_000; // > 30m past individualResetMs
+  const healthyGroup = normalizeQuotaGroups([
+    {
+      displayName: 'Gemini Models',
+      buckets: [
+        { window: '5h', remainingFraction: 0.6, resetTime: new Date(longerBucketResetMs).toISOString() },
+        { window: 'weekly', remainingFraction: 0.9, resetTime: IN_4D },
+      ],
+    },
+  ]);
+
+  // First tick right after arming from 429/individual quota error -> must wait for timer, NOT quota_refreshed_early!
+  const earlyTick = checkQuotaReadyForResume(healthyGroup, {
+    quotaGroup: 'Gemini Models',
+    previousBlockingWindow: '5h',
+    previousTargetResetAtMs: individualResetMs,
+    quotaLimitReached: true,
+    armedWithExhaustedQuota: false,
+    bufferMs: 15_000,
+    nowMs: NOW + 5_000,
+  });
+  assert.equal(earlyTick.ready, false);
+  assert.equal(earlyTick.reason, 'waiting_timer');
+
+  // Even for rate_limit window with a short 45s retry timer while 5h bucket is hours away
+  const rateLimitTick = checkQuotaReadyForResume(healthyGroup, {
+    quotaGroup: 'Gemini Models',
+    previousBlockingWindow: 'rate_limit',
+    previousTargetResetAtMs: NOW + 45_000,
+    quotaLimitReached: true,
+    armedWithExhaustedQuota: false,
+    bufferMs: 15_000,
+    nowMs: NOW + 5_000,
+  });
+  assert.equal(rateLimitTick.ready, false);
+  assert.equal(rateLimitTick.reason, 'waiting_timer');
+
+  // At individualResetMs + 5s (still inside 15s buffer) -> waiting_buffer
+  const inBuffer = checkQuotaReadyForResume(healthyGroup, {
+    quotaGroup: 'Gemini Models',
+    previousBlockingWindow: '5h',
+    previousTargetResetAtMs: individualResetMs,
+    quotaLimitReached: true,
+    armedWithExhaustedQuota: false,
+    bufferMs: 15_000,
+    nowMs: individualResetMs + 5_000,
+  });
+  assert.equal(inBuffer.ready, false);
+  assert.equal(inBuffer.reason, 'waiting_buffer');
+
+  // Past individualResetMs + bufferMs -> READY!
+  const afterBuffer = checkQuotaReadyForResume(healthyGroup, {
+    quotaGroup: 'Gemini Models',
+    previousBlockingWindow: '5h',
+    previousTargetResetAtMs: individualResetMs,
+    quotaLimitReached: true,
+    armedWithExhaustedQuota: false,
+    bufferMs: 15_000,
+    nowMs: individualResetMs + 15_000,
+  });
+  assert.equal(afterBuffer.ready, true);
+  assert.equal(afterBuffer.reason, 'quota_refreshed');
+
+  // Contrast: when armedWithExhaustedQuota IS true (bucket was 0%) and bucket rolls forward early -> quota_refreshed_early
+  const exhaustedRefreshedEarly = checkQuotaReadyForResume(healthyGroup, {
+    quotaGroup: 'Gemini Models',
+    previousBlockingWindow: '5h',
+    previousTargetResetAtMs: individualResetMs,
+    quotaLimitReached: true,
+    armedWithExhaustedQuota: true,
+    bufferMs: 15_000,
+    nowMs: individualResetMs - 60_000,
+  });
+  assert.equal(exhaustedRefreshedEarly.ready, true);
+  assert.equal(exhaustedRefreshedEarly.reason, 'quota_refreshed_early');
+});

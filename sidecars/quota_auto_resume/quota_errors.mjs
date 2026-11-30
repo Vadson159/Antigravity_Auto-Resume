@@ -21,6 +21,16 @@ const RATE_LIMIT_RE = /rate\s*limit|too\s+many\s+requests|\b429\b|RateLimitError
 const WEEKLY_HINT_RE = /\bweekly\b|7[- ]?day|недельн|每周/i;
 const FIVE_HOUR_HINT_RE = /\b5[- ]?h(?:ou)?r?s?\b|\bfive[- ]?hours?\b|5[- ]?час|5小时/i;
 
+const DURATION_UNIT_PAT =
+  'days?|d|д(?:н[а-яё]*|ен[а-яё]*)?|天|hours?|hrs?|h|час[а-яё]*|ч|小时|minutes?|mins?|m|мин[а-яё]*|м|分钟|seconds?|secs?|s|сек[а-яё]*|с|秒';
+const DURATION_COMPOUND_RE = new RegExp(
+  `(?<![A-Za-zА-Яа-яЁё0-9_])(?:\\d+(?:\\.\\d+)?\\s*(?:${DURATION_UNIT_PAT}))+(?![A-Za-zА-Яа-яЁё0-9_])`,
+  'gi',
+);
+const DURATION_PART_RE = new RegExp(`(\\d+(?:\\.\\d+)?)\\s*(${DURATION_UNIT_PAT})`, 'gi');
+const RELATIVE_CUE_RE =
+  /(?:resets?|refresh(?:es)?|try\s+again|retry-after|retry|available|wait|сброс\S*|обнов\S*|повтор\S*|через|重置|恢复)\s*(?:in|after|через|[:=])?\s*((?:\.(?=\d)|[^\r\n.;,]){1,60})/gi;
+
 function clampFutureMs(ms, nowMs) {
   if (!Number.isFinite(ms) || ms <= nowMs) return null;
   // Reject implausible dates (> 30 days ahead) from accidental text matches.
@@ -53,24 +63,22 @@ export function parseResetTimeFromText(text, nowMs = Date.now()) {
     if (valid) return { resetAtMs: valid, retryAfterSec: Math.ceil((valid - nowMs) / 1000), windowHint };
   }
 
-  // 2. Relative duration following a reset/retry cue
-  const cueMatch = raw.match(
-    /(?:resets?|refresh(?:es)?|try\s+again|retry|available|wait|retry-after|сброс\S*|обнов\S*|повтор\S*|через|重置|恢复)\s*(?:in|after|через|[:=])?\s*([^\n.;,]{1,60})/i,
-  );
-  if (cueMatch) {
+  // 2. Relative duration following a reset/retry cue (supports spaced "2h 15m" and compact Go durations "2h50m56s")
+  for (const cueMatch of raw.matchAll(RELATIVE_CUE_RE)) {
     const segment = cueMatch[1];
     let totalSec = 0;
     let matchedAny = false;
-    const unitRe = /(\d+(?:\.\d+)?)\s*(days?|d|дн[а-яё]*|д|天|hours?|hrs?|hr|h|час[а-яё]*|ч|小时|minutes?|mins?|min|m|мин[а-яё]*|м|分钟|seconds?|secs?|sec|s|сек[а-яё]*|с|秒)(?![A-Za-zА-Яа-яЁё0-9_])/gi;
-    for (const m of segment.matchAll(unitRe)) {
-      const value = Number(m[1]);
-      if (!Number.isFinite(value) || value < 0) continue;
-      const unit = m[2].toLowerCase();
-      if (/^(?:days?|d|д|天)/.test(unit)) totalSec += value * 86400;
-      else if (/^(?:hours?|hrs?|hr|h|час|ч|小时)/.test(unit)) totalSec += value * 3600;
-      else if (/^(?:minutes?|mins?|min|m|мин|м|分钟)/.test(unit)) totalSec += value * 60;
-      else if (/^(?:seconds?|secs?|sec|s|сек|с|秒)/.test(unit)) totalSec += value;
-      matchedAny = true;
+    for (const compound of segment.matchAll(DURATION_COMPOUND_RE)) {
+      for (const m of compound[0].matchAll(DURATION_PART_RE)) {
+        const value = Number(m[1]);
+        if (!Number.isFinite(value) || value < 0) continue;
+        const unit = m[2].toLowerCase();
+        if (/^(?:days?|d|д|天)/.test(unit)) totalSec += value * 86400;
+        else if (/^(?:hours?|hrs?|h|час|ч|小时)/.test(unit)) totalSec += value * 3600;
+        else if (/^(?:minutes?|mins?|m|мин|м|分钟)/.test(unit)) totalSec += value * 60;
+        else if (/^(?:seconds?|secs?|s|сек|с|秒)/.test(unit)) totalSec += value;
+        matchedAny = true;
+      }
     }
     if (matchedAny && totalSec > 0) {
       const resetAtMs = clampFutureMs(nowMs + totalSec * 1000, nowMs);
