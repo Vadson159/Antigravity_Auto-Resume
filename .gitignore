@@ -1,0 +1,7 @@
+node_modules/
+*.log
+*.tmp
+.update-in-progress
+.DS_Store
+Thumbs.db
+coverage/

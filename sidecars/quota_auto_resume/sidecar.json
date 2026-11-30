@@ -1,0 +1,18 @@
+{
+  "command": "node",
+  "args": ["server.mjs"],
+  "description": "Tracks 5-hour and weekly quota reset timers, injects an 'Auto resume task after quota refresh' checkbox into quota-limit chat messages, and automatically resumes armed tasks after quota resets.",
+  "display_name": "Auto-Resume",
+  "has_web_ui": true,
+  "restart_policy": "always",
+  "ui_config": {
+    "display_name": "Auto-Resume",
+    "views": [
+      {
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "path": "/",
+        "title": "Auto-Resume"
+      }
+    ]
+  }
+}

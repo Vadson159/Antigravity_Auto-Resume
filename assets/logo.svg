@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="bgGrad" x1="16" y1="14" x2="112" y2="114" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B82F6"/>
+      <stop offset="52%" stop-color="#06B6D4"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+    <linearGradient id="shineGrad" x1="20" y1="14" x2="88" y2="76" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect x="12" y="12" width="104" height="104" rx="28" fill="url(#bgGrad)"/>
+  <rect x="13" y="13" width="102" height="102" rx="27" fill="url(#shineGrad)" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="2"/>
+  <path d="M90.5 60.5A27.5 27.5 0 1 0 85.2 80.5" stroke="#FFFFFF" stroke-width="8" stroke-linecap="round"/>
+  <path d="M92 43.5V61.5H74" stroke="#FFFFFF" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M56.5 51.5C56.5 49.9 58.3 48.9 59.7 49.8L76.2 61.3C77.3 62.1 77.3 63.9 76.2 64.7L59.7 76.2C58.3 77.1 56.5 76.1 56.5 74.5V51.5Z" fill="#FFFFFF"/>
+</svg>

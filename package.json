@@ -1,0 +1,13 @@
+{
+  "name": "quota-auto-resume",
+  "version": "1.0.0",
+  "description": "Antigravity plugin that adds an 'Auto resume task after quota refresh' checkbox to quota-limit chat messages, tracks 5-hour and weekly quota timers, and automatically resumes tasks once quota refreshes.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  }
+}

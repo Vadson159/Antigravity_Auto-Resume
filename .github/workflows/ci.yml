@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  test-and-validate:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node-version: ['22', '24']
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Run unit & integration tests
+        run: npm test
+
+      - name: Validate plugin (agy plugin validate --strict .)
+        shell: bash
+        run: |
+          if command -v agy >/dev/null 2>&1; then
+            agy plugin validate --strict .
+          else
+            echo "agy CLI is not preinstalled on this runner; verifying plugin manifests directly..."
+            node --input-type=module -e "
+              import { existsSync, readFileSync } from 'node:fs';
+              const required = [
+                'plugin.json',
+                'hooks.json',
+                'package.json',
+                'sidecars/quota_auto_resume/sidecar.json',
+                'skills/auto-resume/SKILL.md',
+                'scripts/quota-hook.mjs',
+                'scripts/auto-resume-cli.mjs',
+                'assets/logo.svg',
+              ];
+              for (const f of required) {
+                if (!existsSync(f)) throw new Error('Missing required plugin file: ' + f);
+                if (f.endsWith('.json')) JSON.parse(readFileSync(f, 'utf8'));
+              }
+              console.log('Plugin manifest & structure validation passed.');
+            "
+          fi

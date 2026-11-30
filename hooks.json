@@ -1,0 +1,11 @@
+{
+  "quota-auto-resume-stop": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./scripts/quota-hook.mjs",
+        "timeout": 5
+      }
+    ]
+  }
+}

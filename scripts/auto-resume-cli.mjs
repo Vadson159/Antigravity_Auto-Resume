@@ -1,0 +1,377 @@
+#!/usr/bin/env node
+// CLI client for controlling the running Auto-Resume sidecar (used by /auto-resume skill and terminals).
+// Talks to the sidecar's authenticated loopback control server via <stateDir>/control.json,
+// with safe read/settings offline fallback if the sidecar is not currently running.
+
+import { readFileSync, realpathSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { loopbackFetch } from '../sidecars/quota_auto_resume/loopback_fetch.mjs';
+import { createSettingsStore, getStateDir } from '../sidecars/quota_auto_resume/settings.mjs';
+import { formatCountdown, formatDurationShort } from '../sidecars/quota_auto_resume/widget_shared.mjs';
+
+export function parseArgv(argv = []) {
+  const positionals = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const arg = String(argv[i]);
+    if (arg === '--') {
+      positionals.push(...argv.slice(i + 1));
+      break;
+    }
+    if (arg.startsWith('--')) {
+      const eq = arg.indexOf('=');
+      if (eq > 2) {
+        flags[arg.slice(2, eq)] = arg.slice(eq + 1);
+      } else {
+        const key = arg.slice(2);
+        const next = argv[i + 1];
+        if (next !== undefined && !String(next).startsWith('--')) {
+          flags[key] = next;
+          i++;
+        } else {
+          flags[key] = true;
+        }
+      }
+    } else {
+      positionals.push(arg);
+    }
+  }
+  return { command: positionals[0] || 'status', args: positionals.slice(1), flags };
+}
+
+export function parseSettingValue(raw) {
+  if (raw === 'true') return true;
+  if (raw === 'false') return false;
+  if (raw === 'null') return null;
+  if (/^-?\d+(?:\.\d+)?$/.test(raw)) return Number(raw);
+  if ((raw.startsWith('{') && raw.endsWith('}')) || (raw.startsWith('[') && raw.endsWith(']'))) {
+    try {
+      return JSON.parse(raw);
+    } catch {}
+  }
+  return raw;
+}
+
+export function readControlEndpoint(env = process.env) {
+  const filePath = join(getStateDir(env), 'control.json');
+  try {
+    const data = JSON.parse(readFileSync(filePath, 'utf8'));
+    if (Number.isInteger(data?.port) && data.port > 0 && typeof data?.token === 'string' && data.token) {
+      return data;
+    }
+  } catch {}
+  return null;
+}
+
+export async function callSidecarControl(route, payload = {}, { env = process.env, fetchImpl = loopbackFetch } = {}) {
+  const endpoint = readControlEndpoint(env);
+  if (!endpoint) return { connected: false, error: 'sidecar_not_running' };
+  try {
+    const res = await fetchImpl(`http://127.0.0.1:${endpoint.port}${route}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${endpoint.token}`,
+      },
+      body: JSON.stringify(payload || {}),
+      redirect: 'error',
+      signal: AbortSignal.timeout(6000),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return { connected: true, ok: false, status: res.status, error: body?.error || `HTTP ${res.status}`, data: body };
+    }
+    return { connected: true, ok: true, status: res.status, data: body };
+  } catch (err) {
+    return { connected: false, error: String(err?.message || err || 'connection_failed') };
+  }
+}
+
+function readOfflineState(env = process.env) {
+  const dir = getStateDir(env);
+  let state = { tasks: {}, history: [], stats: { totalResumed: 0, totalSavedWaitMs: 0 } };
+  try {
+    state = JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8').replace(/^\uFEFF/, ''));
+  } catch {}
+  const settings = createSettingsStore({ env }).read();
+  return { state, settings };
+}
+
+function formatHumanStatus(overview) {
+  const lines = [];
+  const nowMs = overview.nowMs || Date.now();
+  lines.push('=== Auto-Resume Status ===');
+  if (overview.quietHoursActive) lines.push(`Quiet Hours: ACTIVE (until ${overview.settings?.quietHoursEnd || '?'})`);
+  if (overview.wakeLockActive) lines.push('Wake Lock: ACTIVE');
+
+  const groups = overview.quotaGroups || [];
+  if (groups.length) {
+    lines.push('\nQuota Timers:');
+    for (const g of groups) {
+      const bParts = (g.buckets || []).map(b => {
+        const cd = b.resetAtMs ? formatCountdown(b.resetAtMs, nowMs, 'en') : '—';
+        const burn = b.burnRate?.etaMinutes && b.burnRate.willExhaustBeforeReset ? ` (~${b.burnRate.etaMinutes}m left)` : '';
+        return `${b.window}: ${b.remainingPct}% (${cd})${burn}`;
+      });
+      lines.push(`  - ${g.shortName || g.displayName}: ${bParts.join(' | ')}`);
+    }
+  } else {
+    lines.push('\nQuota Timers: (unavailable / offline)');
+  }
+
+  const tasks = overview.armedTasks || [];
+  lines.push(`\nArmed Queue (${tasks.length}, mode: ${overview.settings?.queueMode || 'parallel'}):`);
+  if (!tasks.length) {
+    lines.push('  (empty)');
+  } else {
+    tasks.forEach((t, i) => {
+      const loopTag = t.loopMode === 'until_done' ? ` [∞ ${t.cyclesCompleted || 0}/${t.maxCycles || 3}]` : ' [1×]';
+      const cd = t.targetResetAtMs ? ` reset in ${formatCountdown(t.targetResetAtMs, nowMs, 'en')}` : '';
+      lines.push(`  ${i + 1}. ${t.title || t.conversationId} (${t.status}${cd})${loopTag} — prompt: "${t.resumePrompt}"`);
+    });
+  }
+
+  if (overview.stats?.totalResumed) {
+    lines.push(`\nStats: ${overview.stats.totalResumed} resumed, ${formatDurationShort(overview.stats.totalSavedWaitMs, 'en')} automated wait.`);
+  }
+  return lines.join('\n');
+}
+
+export async function runCli(argv = [], { env = process.env, fetchImpl = loopbackFetch } = {}) {
+  const { command, args, flags } = parseArgv(argv);
+  const asJson = Boolean(flags.json);
+  const call = (route, payload) => callSidecarControl(route, payload, { env, fetchImpl });
+
+  if (command === 'help' || flags.help) {
+    const usage = [
+      'Usage: auto-resume-cli.mjs <command> [args] [options]',
+      '',
+      'Commands:',
+      '  status [--conversation <id>] [--json]                 Show timers, burn rates, queue & status',
+      '  list [--json]                                         List armed conversations in priority order',
+      '  arm <conversationId> [--prompt "..."] [--group "..."] Arm conversation for auto-resume',
+      '      [--loop once|until_done] [--max-cycles N] [--model "..."] [--workspace <path>]',
+      '  disarm <conversationId>                               Cancel auto-resume for conversation',
+      '  update <conversationId> [--prompt "..."] [--group "..."] [--loop ...] [--max-cycles N] [--priority N]',
+      '  reorder <conversationId> <up|down|N>                  Change queue priority order',
+      '  unpause <conversationId>                              Accept git changes and resume waiting',
+      '  resume-now <conversationId>                           Trigger resume immediately',
+      '  refresh                                               Force-refresh quota timers',
+      '  clear-history                                         Clear recent activity log',
+      '  test-notify                                           Send a test desktop + webhook alert',
+      '  settings [get | set <key> <value>]                    Read or update plugin settings',
+    ].join('\n');
+    return { exitCode: 0, output: asJson ? JSON.stringify({ usage }) : usage };
+  }
+
+  if (command === 'status' || command === 'list') {
+    const convId = typeof flags.conversation === 'string' ? flags.conversation : (args[0] || '');
+    const res = await call('/api/overview', convId ? { conversationId: convId } : {});
+    if (res.connected && res.ok) {
+      const data = command === 'list' ? { armedTasks: res.data.armedTasks || [] } : res.data;
+      return {
+        exitCode: 0,
+        output: asJson ? JSON.stringify(data, null, 2) : formatHumanStatus(res.data),
+        data,
+      };
+    }
+    // Offline fallback
+    const offline = readOfflineState(env);
+    const armedTasks = Object.values(offline.state.tasks || {});
+    const overview = {
+      offline: true,
+      nowMs: Date.now(),
+      settings: offline.settings,
+      quotaGroups: [],
+      armedTasks,
+      history: offline.state.history || [],
+      stats: offline.state.stats || { totalResumed: 0, totalSavedWaitMs: 0 },
+    };
+    const data = command === 'list' ? { offline: true, armedTasks } : overview;
+    return {
+      exitCode: 0,
+      output: asJson ? JSON.stringify(data, null, 2) : formatHumanStatus(overview),
+      data,
+    };
+  }
+
+  if (command === 'arm') {
+    const conversationId = args[0] || flags.conversation || '';
+    if (!conversationId) {
+      return { exitCode: 1, output: JSON.stringify({ ok: false, error: 'Missing conversationId' }) };
+    }
+    const payload = {
+      conversationId,
+      ...(typeof flags.prompt === 'string' ? { resumePrompt: flags.prompt } : {}),
+      ...(typeof flags.group === 'string' ? { quotaGroup: flags.group } : {}),
+      ...(typeof flags.model === 'string' ? { modelName: flags.model } : {}),
+      ...(typeof flags.project === 'string' ? { projectId: flags.project } : {}),
+      ...(typeof flags.loop === 'string' ? { loopMode: flags.loop } : {}),
+      ...(flags['max-cycles'] !== undefined ? { maxCycles: Number(flags['max-cycles']) } : {}),
+      ...(flags.priority !== undefined ? { priority: Number(flags.priority) } : {}),
+      ...(typeof flags['last-task'] === 'string' ? { lastUserInput: flags['last-task'] } : {}),
+      ...(typeof flags.workspace === 'string' ? { workspacePaths: [flags.workspace] } : {}),
+    };
+    const res = await call('/api/arm', payload);
+    if (!res.connected) {
+      return { exitCode: 1, output: JSON.stringify({ ok: false, error: 'Auto-Resume sidecar is not running.' }) };
+    }
+    return {
+      exitCode: res.ok ? 0 : 1,
+      output: asJson
+        ? JSON.stringify(res.data, null, 2)
+        : res.ok
+          ? `Armed ${conversationId} (${res.data.task?.status || 'armed'}, loop=${res.data.task?.loopMode || 'once'})`
+          : `Error: ${res.error}`,
+      data: res.data,
+    };
+  }
+
+  if (command === 'disarm') {
+    const conversationId = args[0] || flags.conversation || '';
+    if (!conversationId) return { exitCode: 1, output: JSON.stringify({ ok: false, error: 'Missing conversationId' }) };
+    const res = await call('/api/disarm', { conversationId });
+    if (!res.connected) return { exitCode: 1, output: JSON.stringify({ ok: false, error: 'Auto-Resume sidecar is not running.' }) };
+    return {
+      exitCode: res.ok ? 0 : 1,
+      output: asJson ? JSON.stringify(res.data, null, 2) : res.data?.ok ? `Disarmed ${conversationId}` : `Not armed: ${conversationId}`,
+      data: res.data,
+    };
+  }
+
+  if (command === 'update') {
+    const conversationId = args[0] || flags.conversation || '';
+    if (!conversationId) return { exitCode: 1, output: JSON.stringify({ ok: false, error: 'Missing conversationId' }) };
+    const payload = {
+      conversationId,
+      ...(typeof flags.prompt === 'string' ? { resumePrompt: flags.prompt } : {}),
+      ...(typeof flags.group === 'string' ? { quotaGroup: flags.group } : {}),
+      ...(typeof flags.loop === 'string' ? { loopMode: flags.loop } : {}),
+      ...(flags['max-cycles'] !== undefined ? { maxCycles: Number(flags['max-cycles']) } : {}),
+      ...(flags.priority !== undefined ? { priority: Number(flags.priority) } : {}),
+    };
+    const res = await call('/api/update-task', payload);
+    if (!res.connected) return { exitCode: 1, output: JSON.stringify({ ok: false, error: 'Auto-Resume sidecar is not running.' }) };
+    return {
+      exitCode: res.ok && res.data?.ok ? 0 : 1,
+      output: asJson ? JSON.stringify(res.data, null, 2) : res.data?.ok ? `Updated ${conversationId}` : `Task not found: ${conversationId}`,
+      data: res.data,
+    };
+  }
+
+  if (command === 'reorder') {
+    const conversationId = args[0] || '';
+    const dir = args[1] || flags.direction || flags.priority;
+    if (!conversationId || dir === undefined) {
+      return { exitCode: 1, output: JSON.stringify({ ok: false, error: 'Usage: reorder <conversationId> <up|down|index>' }) };
+    }
+    const payload = dir === 'up' || dir === 'down'
+      ? { conversationId, direction: dir }
+      : { conversationId, priority: Number(dir) };
+    const res = await call('/api/reorder-task', payload);
+    if (!res.connected) return { exitCode: 1, output: JSON.stringify({ ok: false, error: 'Auto-Resume sidecar is not running.' }) };
+    return {
+      exitCode: res.ok && res.data?.ok ? 0 : 1,
+      output: asJson ? JSON.stringify(res.data, null, 2) : res.data?.ok ? `Reordered ${conversationId}` : `Error: ${res.error || 'not found'}`,
+      data: res.data,
+    };
+  }
+
+  if (command === 'unpause') {
+    const conversationId = args[0] || flags.conversation || '';
+    if (!conversationId) return { exitCode: 1, output: JSON.stringify({ ok: false, error: 'Missing conversationId' }) };
+    const res = await call('/api/unpause-task', { conversationId });
+    if (!res.connected) return { exitCode: 1, output: JSON.stringify({ ok: false, error: 'Auto-Resume sidecar is not running.' }) };
+    return {
+      exitCode: res.ok && res.data?.ok ? 0 : 1,
+      output: asJson ? JSON.stringify(res.data, null, 2) : res.data?.ok ? `Unpaused ${conversationId}` : `Task not found: ${conversationId}`,
+      data: res.data,
+    };
+  }
+
+  if (command === 'resume-now') {
+    const conversationId = args[0] || flags.conversation || '';
+    if (!conversationId) return { exitCode: 1, output: JSON.stringify({ ok: false, error: 'Missing conversationId' }) };
+    const res = await call('/api/resume-now', { conversationId });
+    if (!res.connected) return { exitCode: 1, output: JSON.stringify({ ok: false, error: 'Auto-Resume sidecar is not running.' }) };
+    return {
+      exitCode: res.ok && res.data?.ok ? 0 : 1,
+      output: asJson ? JSON.stringify(res.data, null, 2) : JSON.stringify(res.data),
+      data: res.data,
+    };
+  }
+
+  if (command === 'refresh') {
+    const res = await call('/api/refresh-quota', {});
+    if (!res.connected) return { exitCode: 1, output: JSON.stringify({ ok: false, error: 'Auto-Resume sidecar is not running.' }) };
+    return {
+      exitCode: res.ok ? 0 : 1,
+      output: asJson ? JSON.stringify(res.data, null, 2) : `Refreshed ${res.data?.quotaGroups?.length || 0} quota groups.`,
+      data: res.data,
+    };
+  }
+
+  if (command === 'clear-history') {
+    const res = await call('/api/clear-history', {});
+    if (!res.connected) return { exitCode: 1, output: JSON.stringify({ ok: false, error: 'Auto-Resume sidecar is not running.' }) };
+    return {
+      exitCode: res.ok ? 0 : 1,
+      output: asJson ? JSON.stringify(res.data, null, 2) : 'History cleared.',
+      data: res.data,
+    };
+  }
+
+  if (command === 'test-notify') {
+    const res = await call('/api/test-notification', {});
+    if (!res.connected) return { exitCode: 1, output: JSON.stringify({ ok: false, error: 'Auto-Resume sidecar is not running.' }) };
+    return {
+      exitCode: res.ok && res.data?.ok ? 0 : 1,
+      output: asJson ? JSON.stringify(res.data, null, 2) : JSON.stringify(res.data),
+      data: res.data,
+    };
+  }
+
+  if (command === 'settings') {
+    const sub = args[0] || 'get';
+    if (sub === 'set' && args[1] !== undefined && args[2] !== undefined) {
+      const key = args[1];
+      const val = parseSettingValue(args[2]);
+      const patch = { [key]: val };
+      const res = await call('/api/settings', patch);
+      if (res.connected && res.ok) {
+        return { exitCode: 0, output: JSON.stringify(res.data, null, 2), data: res.data };
+      }
+      const updated = createSettingsStore({ env }).update(patch);
+      return { exitCode: 0, output: JSON.stringify(updated, null, 2), data: updated };
+    }
+    const res = await call('/api/settings', {});
+    if (res.connected && res.ok) {
+      return { exitCode: 0, output: JSON.stringify(res.data, null, 2), data: res.data };
+    }
+    const current = createSettingsStore({ env }).read();
+    return { exitCode: 0, output: JSON.stringify(current, null, 2), data: current };
+  }
+
+  return { exitCode: 1, output: `Unknown command: ${command}. Run with --help for usage.` };
+}
+
+const isMain = (() => {
+  try {
+    return Boolean(process.argv[1]) && realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+})();
+
+if (isMain) {
+  runCli(process.argv.slice(2))
+    .then(res => {
+      if (res.output) process.stdout.write(res.output + '\n');
+      process.exit(res.exitCode || 0);
+    })
+    .catch(err => {
+      process.stderr.write(String(err?.message || err) + '\n');
+      process.exit(1);
+    });
+}
