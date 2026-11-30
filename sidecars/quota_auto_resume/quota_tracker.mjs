@@ -128,7 +128,7 @@ export function normalizeQuotaGroups(rawGroups = []) {
       if (!g || typeof g !== 'object') return null;
       const displayName = String(g.displayName || '').trim();
       const description = String(g.description || '').trim();
-      const descMatch = description.match(/models within this group:\s*((?:\.(?=\d)|[^\r\n.])+)/i);
+      const descMatch = description.match(/models within this group:\s*((?:(?<=\d)\.(?=\d)|[^\r\n.])+)/i);
       const modelsInGroup = descMatch
         ? descMatch[1].split(',').map(s => s.trim().toLowerCase()).filter(Boolean)
         : [];
@@ -256,6 +256,8 @@ export function matchQuotaGroup(groups, modelName = '', preferredGroup = '') {
   const rawModel = String(modelName || '').toLowerCase().trim();
   // Strip effort suffix e.g. "Gemini 4 Neon (XHigh)" -> "gemini 4 neon"
   const cleanModel = rawModel.replace(/\s*\([^)]*\)\s*$/, '').trim();
+  const normToken = s => s.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const normModel = normToken(cleanModel);
 
   if (cleanModel) {
     let best = null;
@@ -266,7 +268,13 @@ export function matchQuotaGroup(groups, modelName = '', preferredGroup = '') {
       const gShort = g.shortName.toLowerCase();
       const gDesc = g.description.toLowerCase();
 
-      if (g.modelsInGroup.some(m => cleanModel.includes(m) || m.includes(cleanModel))) {
+      if (
+        g.modelsInGroup.some(m => {
+          if (cleanModel.includes(m) || m.includes(cleanModel)) return true;
+          const nm = normToken(m);
+          return Boolean(nm && (normModel.includes(nm) || nm.includes(normModel)));
+        })
+      ) {
         score += 100;
       }
       if (gName && (cleanModel.includes(gName) || gName.includes(cleanModel))) {
@@ -315,6 +323,10 @@ export function checkQuotaReadyForResume(groups, {
   modelName = '',
   previousBlockingWindow = '5h',
   previousTargetResetAtMs = null,
+  armedBucketResetAtMs = null,
+  armedBucket5hResetAtMs = null,
+  armedBucketWeeklyResetAtMs = null,
+  minTargetResetAtMs = null,
   quotaLimitReached = true,
   armedWithExhaustedQuota = true,
   bufferMs = 15_000,
@@ -349,9 +361,24 @@ export function checkQuotaReadyForResume(groups, {
 
   // Weekly exhaustion ALWAYS blocks even if 5h just refreshed!
   if (state.isExhausted) {
-    // If verifyQuota is disabled AND the original target timer + buffer has elapsed, still honor weekly override if weekly is 0% in the future.
-    const futureReset = state.targetResetAtMs && state.targetResetAtMs > nowMs ? state.targetResetAtMs : previousTargetResetAtMs;
-    if (!verifyQuota && previousTargetResetAtMs && nowMs >= previousTargetResetAtMs + bufferMs && state.blockingWindow !== 'weekly') {
+    // Preserve an explicit future individual-quota timer floor if the LS group bucket resets earlier.
+    const stateReset = state.targetResetAtMs && state.targetResetAtMs > nowMs ? state.targetResetAtMs : null;
+    const explicitFloor = Math.max(
+      minTargetResetAtMs && minTargetResetAtMs > nowMs ? minTargetResetAtMs : 0,
+      !armedWithExhaustedQuota && previousTargetResetAtMs && previousTargetResetAtMs > nowMs ? previousTargetResetAtMs : 0,
+    ) || null;
+    const futureReset = stateReset && explicitFloor
+      ? Math.max(stateReset, explicitFloor)
+      : (stateReset || explicitFloor || previousTargetResetAtMs);
+    // If verifyQuota is disabled AND the original target timer + buffer has elapsed, still honor weekly override if weekly is 0%.
+    if (
+      !verifyQuota &&
+      previousTargetResetAtMs &&
+      nowMs >= previousTargetResetAtMs + bufferMs &&
+      (!minTargetResetAtMs || nowMs >= minTargetResetAtMs + bufferMs) &&
+      state.blockingWindow !== 'weekly' &&
+      state.blockingWindow !== 'both'
+    ) {
       return { ready: true, reason: 'timer_elapsed_override', blockingWindow: 'none', targetResetAtMs: previousTargetResetAtMs, group };
     }
     return {
@@ -377,55 +404,69 @@ export function checkQuotaReadyForResume(groups, {
   }
 
   // The group now reports remainingFraction > 0 on BOTH 5h and weekly!
-  // If we had an explicit timer that hasn't elapsed yet, only fire early when
-  // the LS bucket was genuinely exhausted (0%) at arm time AND either:
-  // - the exhausted bucket's resetTime rolled forward into a brand-new window (> 30m past old target), OR
-  // - the exhausted bucket jumped above 5% (early reset / clock skew).
+  // If we had an explicit timer that hasn't elapsed yet, only fire early when:
+  // - the LS bucket was genuinely exhausted (0%) at arm time (armedWithExhaustedQuota === true),
+  // - any explicit individual 429 reset floor (minTargetResetAtMs) has already elapsed, AND
+  // - for every previously blocking window ('5h', 'weekly', or 'both'), the corresponding LS bucket
+  //   is present AND either its resetTime genuinely rolled forward (> 30m past arm-time & target reset)
+  //   OR its remainingFraction jumped >= 5% (early reset / clock skew).
   // Tasks armed from a 429/individual quota error while the LS bucket stayed > 0%
   // (armedWithExhaustedQuota === false) must wait strictly until previousTargetResetAtMs + bufferMs.
-  if (previousTargetResetAtMs && nowMs < previousTargetResetAtMs) {
-    if (armedWithExhaustedQuota) {
-      const relevantBucket = previousBlockingWindow === 'weekly' || previousBlockingWindow === 'both'
-        ? (group.bucketWeekly || group.bucket5h)
-        : previousBlockingWindow === '5h'
-          ? group.bucket5h
-          : null;
-      const bothOk = previousBlockingWindow !== 'both' || !group.bucket5h || group.bucket5h.remainingFraction >= 0.05;
-      const rolledForward = Boolean(
-        relevantBucket?.resetAtMs &&
-        relevantBucket.resetAtMs > previousTargetResetAtMs + 30 * 60 * 1000 &&
-        bothOk,
-      );
-      const clearlyRefreshed = Boolean(
-        relevantBucket &&
-        relevantBucket.remainingFraction >= 0.05 &&
-        bothOk,
-      );
-      if (rolledForward || clearlyRefreshed) {
-        return { ready: true, reason: 'quota_refreshed_early', blockingWindow: 'none', targetResetAtMs: previousTargetResetAtMs, group };
+  const effectiveTarget = Math.max(previousTargetResetAtMs || 0, minTargetResetAtMs || 0) || null;
+  if (effectiveTarget && nowMs < effectiveTarget) {
+    const floorBlocking = Boolean(minTargetResetAtMs && nowMs < minTargetResetAtMs);
+    if (armedWithExhaustedQuota && !floorBlocking) {
+      const isBucketRefreshedEarly = (bucket, baselineResetAtMs) => {
+        if (!bucket) return false;
+        const rolledForward = Boolean(
+          bucket.resetAtMs &&
+          baselineResetAtMs &&
+          bucket.resetAtMs > baselineResetAtMs + 30 * 60 * 1000,
+        );
+        const clearlyRefreshed = bucket.remainingFraction >= 0.05;
+        return rolledForward || clearlyRefreshed;
+      };
+
+      let earlyReady = false;
+      if (previousBlockingWindow === '5h') {
+        const base5h = Math.max(effectiveTarget, armedBucket5hResetAtMs || armedBucketResetAtMs || 0);
+        earlyReady = isBucketRefreshedEarly(group.bucket5h, base5h);
+      } else if (previousBlockingWindow === 'weekly') {
+        const baseWeekly = Math.max(effectiveTarget, armedBucketWeeklyResetAtMs || armedBucketResetAtMs || 0);
+        earlyReady = isBucketRefreshedEarly(group.bucketWeekly, baseWeekly);
+      } else if (previousBlockingWindow === 'both') {
+        // Require BOTH 5h and weekly buckets to exist and show early refresh; never fall back from missing weekly to 5h.
+        const base5h = armedBucket5hResetAtMs || armedBucketResetAtMs || effectiveTarget;
+        const baseWeekly = armedBucketWeeklyResetAtMs || armedBucketResetAtMs || effectiveTarget;
+        earlyReady = isBucketRefreshedEarly(group.bucket5h, base5h)
+          && isBucketRefreshedEarly(group.bucketWeekly, baseWeekly);
+      }
+
+      if (earlyReady) {
+        return { ready: true, reason: 'quota_refreshed_early', blockingWindow: 'none', targetResetAtMs: effectiveTarget, group };
       }
     }
     return {
       ready: false,
       reason: 'waiting_timer',
       blockingWindow: previousBlockingWindow,
-      targetResetAtMs: previousTargetResetAtMs,
+      targetResetAtMs: effectiveTarget,
       group,
     };
   }
 
   // Timer elapsed (or no timer) and remainingFraction > 0 -> respect bufferMs after targetResetAtMs.
-  if (previousTargetResetAtMs && nowMs < previousTargetResetAtMs + bufferMs) {
+  if (effectiveTarget && nowMs < effectiveTarget + bufferMs) {
     return {
       ready: false,
       reason: 'waiting_buffer',
       blockingWindow: previousBlockingWindow,
-      targetResetAtMs: previousTargetResetAtMs,
+      targetResetAtMs: effectiveTarget,
       group,
     };
   }
 
-  return { ready: true, reason: 'quota_refreshed', blockingWindow: 'none', targetResetAtMs: previousTargetResetAtMs, group };
+  return { ready: true, reason: 'quota_refreshed', blockingWindow: 'none', targetResetAtMs: effectiveTarget, group };
 }
 
 export function createQuotaTracker(options = {}) {

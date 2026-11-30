@@ -23,13 +23,18 @@ const FIVE_HOUR_HINT_RE = /\b5[- ]?h(?:ou)?r?s?\b|\bfive[- ]?hours?\b|5[- ]?ча
 
 const DURATION_UNIT_PAT =
   'days?|d|д(?:н[а-яё]*|ен[а-яё]*)?|天|hours?|hrs?|h|час[а-яё]*|ч|小时|minutes?|mins?|m|мин[а-яё]*|м|分钟|seconds?|secs?|s|сек[а-яё]*|с|秒';
-const DURATION_COMPOUND_RE = new RegExp(
-  `(?<![A-Za-zА-Яа-яЁё0-9_])(?:\\d+(?:\\.\\d+)?\\s*(?:${DURATION_UNIT_PAT}))+(?![A-Za-zА-Яа-яЁё0-9_])`,
-  'gi',
+const DURATION_COMPOUND_SRC =
+  `(?:\\d+(?:\\.\\d+)?[ \\t]*(?:${DURATION_UNIT_PAT}))+(?![A-Za-zА-Яа-яЁё0-9_])`;
+const DURATION_SEP_SRC =
+  `(?:[ \\t]*,[ \\t]*(?:(?:and|и)[ \\t]+)?|[ \\t]+(?:(?:and|и)[ \\t]+)?)`;
+const LEADING_DURATION_RE = new RegExp(
+  `^(${DURATION_COMPOUND_SRC}(?:${DURATION_SEP_SRC}${DURATION_COMPOUND_SRC})*)(?![A-Za-zА-Яа-яЁё0-9_])`,
+  'i',
 );
-const DURATION_PART_RE = new RegExp(`(\\d+(?:\\.\\d+)?)\\s*(${DURATION_UNIT_PAT})`, 'gi');
-const RELATIVE_CUE_RE =
-  /(?:resets?|refresh(?:es)?|try\s+again|retry-after|retry|available|wait|сброс\S*|обнов\S*|повтор\S*|через|重置|恢复)\s*(?:in|after|через|[:=])?\s*((?:\.(?=\d)|[^\r\n.;,]){1,60})/gi;
+const DURATION_PART_RE = new RegExp(`(\\d+(?:\\.\\d+)?)[ \\t]*(${DURATION_UNIT_PAT})`, 'gi');
+const RELATIVE_CUE_HEAD_RE =
+  /(?<![A-Za-zА-Яа-яЁё0-9_])(?:resets?|refresh(?:es)?|try[ \t]+again|retry-after|retry|available|wait|сброс\S*|обнов\S*|повтор\S*|через|重置|恢复)(?:[ \t]+(?:again|for|in|after|about|approx\.?|approximately|around|через|примерно|около)|[ \t]*[:=~]){0,4}[ \t]*/gi;
+const BARE_SEC_RE = /^(\d+(?:\.\d+)?)(?=$|[ \t]*(?:$|[\r\n.,;:!?)\]}({\[/—–-]))/;
 
 function clampFutureMs(ms, nowMs) {
   if (!Number.isFinite(ms) || ms <= nowMs) return null;
@@ -49,9 +54,11 @@ export function parseResetTimeFromText(text, nowMs = Date.now()) {
   const raw = String(text || '');
   if (!raw.trim()) return { resetAtMs: null, retryAfterSec: null, windowHint: null };
 
-  const windowHint = WEEKLY_HINT_RE.test(raw)
+  const hasWeeklyHint = WEEKLY_HINT_RE.test(raw);
+  const hasFiveHourHint = FIVE_HOUR_HINT_RE.test(raw);
+  const windowHint = hasWeeklyHint
     ? 'weekly'
-    : FIVE_HOUR_HINT_RE.test(raw)
+    : hasFiveHourHint
       ? '5h'
       : null;
 
@@ -63,37 +70,65 @@ export function parseResetTimeFromText(text, nowMs = Date.now()) {
     if (valid) return { resetAtMs: valid, retryAfterSec: Math.ceil((valid - nowMs) / 1000), windowHint };
   }
 
-  // 2. Relative duration following a reset/retry cue (supports spaced "2h 15m" and compact Go durations "2h50m56s")
-  for (const cueMatch of raw.matchAll(RELATIVE_CUE_RE)) {
-    const segment = cueMatch[1];
-    let totalSec = 0;
-    let matchedAny = false;
-    for (const compound of segment.matchAll(DURATION_COMPOUND_RE)) {
-      for (const m of compound[0].matchAll(DURATION_PART_RE)) {
+  // 2. Relative duration immediately following a reset/retry cue
+  //    Supports spaced ("2h 15m"), comma/conjunction ("1 day, 2 hours, and 30 minutes"),
+  //    and compact Go durations ("2h50m56s", "2h49m0s") without bleeding into later text.
+  for (const cueMatch of raw.matchAll(RELATIVE_CUE_HEAD_RE)) {
+    const tailStart = cueMatch.index + cueMatch[0].length;
+    const tail = raw.slice(tailStart, tailStart + 96);
+    const durMatch = tail.match(LEADING_DURATION_RE);
+    if (durMatch) {
+      let totalSec = 0;
+      let matchedAny = false;
+      let lastRank = 5;
+      for (const m of durMatch[1].matchAll(DURATION_PART_RE)) {
         const value = Number(m[1]);
         if (!Number.isFinite(value) || value < 0) continue;
         const unit = m[2].toLowerCase();
-        if (/^(?:days?|d|д|天)/.test(unit)) totalSec += value * 86400;
-        else if (/^(?:hours?|hrs?|h|час|ч|小时)/.test(unit)) totalSec += value * 3600;
-        else if (/^(?:minutes?|mins?|m|мин|м|分钟)/.test(unit)) totalSec += value * 60;
-        else if (/^(?:seconds?|secs?|s|сек|с|秒)/.test(unit)) totalSec += value;
+        let rank = 0;
+        let mult = 0;
+        if (/^(?:days?|d|д|天)/.test(unit)) {
+          rank = 4;
+          mult = 86400;
+        } else if (/^(?:hours?|hrs?|h|час|ч|小时)/.test(unit)) {
+          rank = 3;
+          mult = 3600;
+        } else if (/^(?:minutes?|mins?|m|мин|м|分钟)/.test(unit)) {
+          rank = 2;
+          mult = 60;
+        } else if (/^(?:seconds?|secs?|s|сек|с|秒)/.test(unit)) {
+          rank = 1;
+          mult = 1;
+        }
+        // Stop before a repeated or larger unit (e.g. "2h 50m, 5h limit" must not add 5h).
+        if (rank >= lastRank) break;
+        lastRank = rank;
+        totalSec += value * mult;
         matchedAny = true;
       }
-    }
-    if (matchedAny && totalSec > 0) {
-      const resetAtMs = clampFutureMs(nowMs + totalSec * 1000, nowMs);
-      if (resetAtMs) {
-        return {
-          resetAtMs,
-          retryAfterSec: Math.ceil(totalSec),
-          windowHint: windowHint || (totalSec > 6 * 3600 ? 'weekly' : totalSec > 1800 ? '5h' : null),
-        };
+      if (matchedAny && totalSec > 0) {
+        const resetAtMs = clampFutureMs(nowMs + totalSec * 1000, nowMs);
+        if (resetAtMs) {
+          // A parsed duration strictly > 6h overrides accidental "5h" matches inside e.g. "2d 5h".
+          const effectiveWindowHint = hasWeeklyHint
+            ? 'weekly'
+            : totalSec > 6 * 3600
+              ? 'weekly'
+              : hasFiveHourHint || totalSec > 1800
+                ? '5h'
+                : null;
+          return {
+            resetAtMs,
+            retryAfterSec: Math.ceil(totalSec),
+            windowHint: effectiveWindowHint,
+          };
+        }
       }
     }
 
-    // Bare "retry-after: 45"
-    const bareSec = segment.match(/^(\d+(?:\.\d+)?)\b/);
-    if (bareSec && /retry-after|retry\s+in|wait/i.test(cueMatch[0])) {
+    // Bare "retry-after: 45" (require end-of-clause / punctuation after number so "500 ms" or "5 more minutes" are rejected)
+    const bareSec = tail.match(BARE_SEC_RE);
+    if (bareSec && /retry-after|retry[ \t]+in|wait/i.test(cueMatch[0])) {
       const sec = Number(bareSec[1]);
       if (Number.isFinite(sec) && sec > 0 && sec < 86400 * 14) {
         return {

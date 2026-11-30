@@ -789,4 +789,81 @@ test('Stop hook parses real compact 429 durations including 0s trailing seconds'
   }
 });
 
+test('observeQuotaHit reparses compact duration when pre-existing hook event has kind set and parsedResetAtMs null, and preserves individual reset floor across earlier LS exhaustion', async () => {
+  const T0 = Date.parse('2026-11-30T22:10:00Z');
+  const EXPECTED_IND_RESET = T0 + (2 * 3600 + 49 * 60) * 1000;
+  const EARLIER_LS_RESET = T0 + 60 * 60_000; // LS 5h resets 1h49m BEFORE individual quota!
+  const RESET_WK = T0 + 4 * 86400_000;
+  const h = makeHarness(T0 + 5_000);
+
+  try {
+    h.settingsStore.update({ autoArmByDefault: true, resetBufferSec: 15 });
+    h.setGroups([
+      {
+        displayName: 'Gemini Models',
+        buckets: [
+          { window: '5h', remainingFraction: 0.4, resetTime: new Date(EARLIER_LS_RESET).toISOString() },
+          { window: 'weekly', remainingFraction: 0.9, resetTime: new Date(RESET_WK).toISOString() },
+        ],
+      },
+    ]);
+
+    // Pre-fix hook event already has kind='quota_exhausted' but parsedResetAtMs=null
+    await h.scheduler.observeQuotaHit(CONV_ID, {
+      kind: 'quota_exhausted',
+      diagnostic:
+        'RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h49m0s.',
+      parsedResetAtMs: null,
+      windowHint: null,
+      modelName: 'gemini-4-neon-xhigh',
+      source: 'stop_hook',
+      recordedAtMs: T0,
+    });
+
+    const armed = h.scheduler.getState().tasks[CONV_ID];
+    assert.ok(armed);
+    assert.equal(armed.targetResetAtMs, EXPECTED_IND_RESET);
+    assert.equal(armed.explicitResetAtMs, EXPECTED_IND_RESET);
+    assert.equal(armed.armedWithExhaustedQuota, false);
+
+    // 10m later, another chat exhausts the LS 5h bucket (which resets EARLIER than EXPECTED_IND_RESET)
+    h.setNow(T0 + 10 * 60_000);
+    h.setGroups([
+      {
+        displayName: 'Gemini Models',
+        buckets: [
+          { window: '5h', remainingFraction: 0, resetTime: new Date(EARLIER_LS_RESET).toISOString() },
+          { window: 'weekly', remainingFraction: 0.9, resetTime: new Date(RESET_WK).toISOString() },
+        ],
+      },
+    ]);
+    await h.scheduler.tick();
+    assert.equal(h.scheduler.getState().tasks[CONV_ID].targetResetAtMs, EXPECTED_IND_RESET);
+    assert.equal(h.sentMessages.length, 0);
+
+    // At EARLIER_LS_RESET + 30s, LS 5h bucket resets to 100%, but individual quota STILL has > 1h48m left -> must NOT fire early!
+    h.setNow(EARLIER_LS_RESET + 30_000);
+    h.setGroups([
+      {
+        displayName: 'Gemini Models',
+        buckets: [
+          { window: '5h', remainingFraction: 1, resetTime: new Date(EARLIER_LS_RESET + 5 * 3600_000).toISOString() },
+          { window: 'weekly', remainingFraction: 0.9, resetTime: new Date(RESET_WK).toISOString() },
+        ],
+      },
+    ]);
+    await h.scheduler.tick();
+    assert.equal(h.sentMessages.length, 0);
+    assert.equal(h.scheduler.getState().tasks[CONV_ID]?.status, 'waiting');
+
+    // Past EXPECTED_IND_RESET + 15s buffer -> resumes once!
+    h.setNow(EXPECTED_IND_RESET + 20_000);
+    await h.scheduler.tick();
+    assert.equal(h.sentMessages.length, 1);
+    assert.equal(h.scheduler.getState().tasks[CONV_ID], undefined);
+  } finally {
+    h.cleanup();
+  }
+});
+
 

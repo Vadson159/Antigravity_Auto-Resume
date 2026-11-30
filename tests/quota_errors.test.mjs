@@ -93,7 +93,45 @@ test('parses compact Go-style durations without spaces (e.g. 2h50m56s and 2h49m0
 
   // Guard against false positives (milliseconds, zero duration, malformed alphanumeric tokens)
   assert.equal(parseResetTimeFromText('Retry in 500ms.', NOW).resetAtMs, null);
+  assert.equal(parseResetTimeFromText('HTTP 429 Too Many Requests. Retry-After: 500 ms', NOW).resetAtMs, null);
+  assert.equal(parseResetTimeFromText('Please wait 500 milliseconds before retrying.', NOW).resetAtMs, null);
+  assert.equal(parseResetTimeFromText('Wait 5 more minutes.', NOW).resetAtMs, null);
   assert.equal(parseResetTimeFromText('Resets in 0h0m0s.', NOW).resetAtMs, null);
   assert.equal(parseResetTimeFromText('Available in 10d20.', NOW).resetAtMs, null);
   assert.equal(parseResetTimeFromText('Available for gpt4m.', NOW).resetAtMs, null);
+});
+
+test('parseResetTimeFromText handles comma lists, trailing labels, multi-cue sentences, and 2d 5h windowHint', () => {
+  // Comma and conjunction separated durations
+  const commaRes = parseResetTimeFromText('Quota resets in 1 day, 2 hours, 30 minutes.', NOW);
+  assert.equal(commaRes.retryAfterSec, 86400 + 2 * 3600 + 30 * 60);
+  assert.equal(commaRes.windowHint, 'weekly');
+
+  const andRes = parseResetTimeFromText('Resets in 2 hours, 15 minutes, and 30 seconds.', NOW);
+  assert.equal(andRes.retryAfterSec, 2 * 3600 + 15 * 60 + 30);
+  assert.equal(andRes.windowHint, '5h');
+
+  // Trailing window label after duration must NOT be summed into the duration
+  assert.equal(parseResetTimeFromText('Resets in 2h 50m (5 hour limit).', NOW).retryAfterSec, 2 * 3600 + 50 * 60);
+  assert.equal(parseResetTimeFromText('Resets in 2h50m56s (5h window).', NOW).retryAfterSec, 2 * 3600 + 50 * 60 + 56);
+  assert.equal(parseResetTimeFromText('Resets in 2h 50m, 5h limit.', NOW).retryAfterSec, 2 * 3600 + 50 * 60);
+
+  // Earlier non-duration cue words (even > 60 chars before resets or containing "5 hour") must not corrupt or skip the real cue
+  const longMultiCue =
+    'Please wait while your subscription quota window automatically resets in 2h50m56s.';
+  assert.equal(parseResetTimeFromText(longMultiCue, NOW).retryAfterSec, 2 * 3600 + 50 * 60 + 56);
+
+  const waitWith5hLabel =
+    'Please wait until your 5 hour individual quota resets in 2h50m56s.';
+  assert.equal(parseResetTimeFromText(waitWith5hLabel, NOW).retryAfterSec, 2 * 3600 + 50 * 60 + 56);
+
+  // Word boundaries prevent "unavailable"/"awaiting" from acting as cues, while "available again in" works
+  assert.equal(parseResetTimeFromText('Model unavailable. Resets in 2h50m56s.', NOW).retryAfterSec, 2 * 3600 + 50 * 60 + 56);
+  assert.equal(parseResetTimeFromText('Awaiting refresh. Resets in 2h49m0s.', NOW).retryAfterSec, 2 * 3600 + 49 * 60);
+  assert.equal(parseResetTimeFromText('Model available again in 45s.', NOW).retryAfterSec, 45);
+
+  // Multi-day duration containing a "5h" component must resolve windowHint to 'weekly', not '5h'
+  const multiDay5h = parseResetTimeFromText('Quota limit reached. Resets in 2d 5h.', NOW);
+  assert.equal(multiDay5h.retryAfterSec, 2 * 86400 + 5 * 3600);
+  assert.equal(multiDay5h.windowHint, 'weekly');
 });

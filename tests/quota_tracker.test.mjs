@@ -188,6 +188,24 @@ test('normalizeQuotaGroups preserves decimal model versions and full model lists
   assert.equal(matchQuotaGroup(groups, 'GPT-OSS 120B').displayName, 'Claude & GPT Models');
   assert.equal(matchQuotaGroup(groups, 'Claude Sonnet 5.5 (High)').displayName, 'Claude & GPT Models');
   assert.equal(matchQuotaGroup(groups, 'Gemini 3.8 Flash').displayName, 'Gemini Models');
+
+  // Period after word followed by digit without space must still terminate sentence
+  const tightPeriod = normalizeQuotaGroups([
+    {
+      displayName: 'Gemini Models',
+      description: 'Models within this group: Gemini 3.8 Flash.5-hour window applies.',
+      buckets: [{ window: '5h', remainingFraction: 0.5, resetTime: IN_2H }],
+    },
+  ]);
+  assert.deepEqual(tightPeriod[0].modelsInGroup, ['gemini 3.8 flash']);
+
+  // Hyphenated Stop-hook model slugs match space-separated decimal modelsInGroup entries
+  const customGroups = normalizeQuotaGroups([
+    { displayName: 'Group A', description: 'Models within this group: DeepSeek V3.1, Kimi K2.5', buckets: [{ window: '5h', remainingFraction: 1 }] },
+    { displayName: 'Group B', description: 'Models within this group: Qwen 3.5 Coder, Llama 4.2', buckets: [{ window: '5h', remainingFraction: 1 }] },
+  ]);
+  assert.equal(matchQuotaGroup(customGroups, 'qwen-3.5-coder').displayName, 'Group B');
+  assert.equal(matchQuotaGroup(customGroups, 'deepseek-v3.1').displayName, 'Group A');
 });
 
 test('checkQuotaReadyForResume does not fire quota_refreshed_early when armedWithExhaustedQuota is false', () => {
@@ -267,4 +285,126 @@ test('checkQuotaReadyForResume does not fire quota_refreshed_early when armedWit
   });
   assert.equal(exhaustedRefreshedEarly.ready, true);
   assert.equal(exhaustedRefreshedEarly.reason, 'quota_refreshed_early');
+});
+
+test('checkQuotaReadyForResume guards bucket baseline rollover, missing weekly bucket, and both-window Sunday-night edge cases', () => {
+  const target2h = NOW + 2 * 3600_000;
+  const bucket4h = NOW + 4 * 3600_000;
+
+  // Even when armedWithExhaustedQuota=true, if bucket resetAtMs did NOT roll forward from arm time
+  // and remainingFraction is still tiny (2% < 5%), must NOT fire quota_refreshed_early.
+  const barelyAboveZero = normalizeQuotaGroups([
+    {
+      displayName: 'Gemini Models',
+      buckets: [
+        { window: '5h', remainingFraction: 0.02, resetTime: new Date(bucket4h).toISOString() },
+        { window: 'weekly', remainingFraction: 0.8, resetTime: IN_4D },
+      ],
+    },
+  ]);
+  const noRoll = checkQuotaReadyForResume(barelyAboveZero, {
+    quotaGroup: 'Gemini Models',
+    previousBlockingWindow: '5h',
+    previousTargetResetAtMs: target2h,
+    armedBucketResetAtMs: bucket4h,
+    quotaLimitReached: true,
+    armedWithExhaustedQuota: true,
+    bufferMs: 15_000,
+    nowMs: NOW + 10_000,
+  });
+  assert.equal(noRoll.ready, false);
+  assert.equal(noRoll.reason, 'waiting_timer');
+
+  // If that same bucket genuinely rolls forward > 30m past its arm-time resetAtMs -> quota_refreshed_early
+  const rolledForward = normalizeQuotaGroups([
+    {
+      displayName: 'Gemini Models',
+      buckets: [
+        { window: '5h', remainingFraction: 0.02, resetTime: new Date(bucket4h + 5 * 3600_000).toISOString() },
+        { window: 'weekly', remainingFraction: 0.8, resetTime: IN_4D },
+      ],
+    },
+  ]);
+  const didRoll = checkQuotaReadyForResume(rolledForward, {
+    quotaGroup: 'Gemini Models',
+    previousBlockingWindow: '5h',
+    previousTargetResetAtMs: target2h,
+    armedBucketResetAtMs: bucket4h,
+    quotaLimitReached: true,
+    armedWithExhaustedQuota: true,
+    bufferMs: 15_000,
+    nowMs: NOW + 10_000,
+  });
+  assert.equal(didRoll.ready, true);
+  assert.equal(didRoll.reason, 'quota_refreshed_early');
+
+  // Sunday night (previousBlockingWindow='both'): weekly resets in 1h, 5h resets in 4h (target=4h).
+  // When weekly resets to 100% at +1h05m while 5h is still only 2% (unrolled), must keep waiting.
+  const sundayPartial = normalizeQuotaGroups([
+    {
+      displayName: 'Gemini Models',
+      buckets: [
+        { window: '5h', remainingFraction: 0.02, resetTime: new Date(bucket4h).toISOString() },
+        { window: 'weekly', remainingFraction: 1, resetTime: new Date(NOW + 7 * 86400_000 + 3600_000).toISOString() },
+      ],
+    },
+  ]);
+  const sundayWait = checkQuotaReadyForResume(sundayPartial, {
+    quotaGroup: 'Gemini Models',
+    previousBlockingWindow: 'both',
+    previousTargetResetAtMs: bucket4h,
+    armedBucket5hResetAtMs: bucket4h,
+    armedBucketWeeklyResetAtMs: NOW + 3600_000,
+    quotaLimitReached: true,
+    armedWithExhaustedQuota: true,
+    bufferMs: 15_000,
+    nowMs: NOW + 3600_000 + 300_000,
+  });
+  assert.equal(sundayWait.ready, false);
+  assert.equal(sundayWait.reason, 'waiting_timer');
+
+  // Once BOTH 5h and weekly refresh early -> quota_refreshed_early
+  const sundayBothRefreshed = normalizeQuotaGroups([
+    {
+      displayName: 'Gemini Models',
+      buckets: [
+        { window: '5h', remainingFraction: 1, resetTime: new Date(bucket4h + 5 * 3600_000).toISOString() },
+        { window: 'weekly', remainingFraction: 1, resetTime: new Date(NOW + 7 * 86400_000 + 3600_000).toISOString() },
+      ],
+    },
+  ]);
+  const sundayReady = checkQuotaReadyForResume(sundayBothRefreshed, {
+    quotaGroup: 'Gemini Models',
+    previousBlockingWindow: 'both',
+    previousTargetResetAtMs: bucket4h,
+    armedBucket5hResetAtMs: bucket4h,
+    armedBucketWeeklyResetAtMs: NOW + 3600_000,
+    quotaLimitReached: true,
+    armedWithExhaustedQuota: true,
+    bufferMs: 15_000,
+    nowMs: bucket4h - 120_000,
+  });
+  assert.equal(sundayReady.ready, true);
+  assert.equal(sundayReady.reason, 'quota_refreshed_early');
+
+  // Partial snapshot missing bucketWeekly must NEVER fall back to bucket5h for weekly or both windows
+  const missingWeekly = normalizeQuotaGroups([
+    {
+      displayName: 'Gemini Models',
+      buckets: [{ window: '5h', remainingFraction: 1, resetTime: new Date(NOW + 5 * 3600_000).toISOString() }],
+    },
+  ]);
+  for (const win of ['weekly', 'both']) {
+    const res = checkQuotaReadyForResume(missingWeekly, {
+      quotaGroup: 'Gemini Models',
+      previousBlockingWindow: win,
+      previousTargetResetAtMs: Date.parse(IN_4D),
+      quotaLimitReached: true,
+      armedWithExhaustedQuota: true,
+      bufferMs: 15_000,
+      nowMs: NOW + 3600_000,
+    });
+    assert.equal(res.ready, false);
+    assert.equal(res.reason, 'waiting_timer');
+  }
 });

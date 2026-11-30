@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { classifyQuotaError } from './quota_errors.mjs';
+import { classifyQuotaError, parseResetTimeFromText } from './quota_errors.mjs';
 import { checkQuotaReadyForResume, evaluateGroupBlocking, matchQuotaGroup } from './quota_tracker.mjs';
 import { getStateDir } from './settings.mjs';
 import { isConversationId } from './host_bridge.mjs';
@@ -132,7 +132,13 @@ export function createResumeScheduler({
           task.status = 'standby';
           task.blockingWindow = 'none';
           task.targetResetAtMs = null;
+          task.explicitResetAtMs = null;
+          task.armedBucket5hResetAtMs = null;
+          task.armedBucketWeeklyResetAtMs = null;
         }
+        if (!Number.isFinite(task.explicitResetAtMs)) task.explicitResetAtMs = null;
+        if (!Number.isFinite(task.armedBucket5hResetAtMs)) task.armedBucket5hResetAtMs = null;
+        if (!Number.isFinite(task.armedBucketWeeklyResetAtMs)) task.armedBucketWeeklyResetAtMs = null;
         if (!Number.isFinite(task.priority)) {
           task.priority = fallbackPriority++;
         } else {
@@ -279,6 +285,9 @@ export function createResumeScheduler({
         quotaGroupShort: matchedGroup?.shortName || preferredGroup || '',
         blockingWindow: 'none',
         targetResetAtMs: null,
+        explicitResetAtMs: null,
+        armedBucket5hResetAtMs: blocking.bucket5h?.resetAtMs || null,
+        armedBucketWeeklyResetAtMs: blocking.bucketWeekly?.resetAtMs || null,
         quotaLimitReached: false,
         armedWithExhaustedQuota: false,
         bucket5h: blocking.bucket5h,
@@ -288,6 +297,7 @@ export function createResumeScheduler({
 
     let blockingWindow = 'unknown';
     let targetResetAtMs = null;
+    let explicitResetAtMs = null;
 
     if (blocking.isExhausted) {
       blockingWindow = blocking.blockingWindow;
@@ -295,6 +305,7 @@ export function createResumeScheduler({
     } else if (signal?.parsedResetAtMs && signal.parsedResetAtMs > nowMs) {
       blockingWindow = signal.windowHint || (signal.kind === 'rate_limited' ? 'rate_limit' : '5h');
       targetResetAtMs = signal.parsedResetAtMs;
+      explicitResetAtMs = signal.parsedResetAtMs;
     } else if (blocking.targetResetAtMs && blocking.targetResetAtMs > nowMs) {
       // Genuine quota error observed before LS quota API flipped to 0%: use soonest bucket reset.
       blockingWindow = blocking.bucket5h?.resetAtMs === blocking.targetResetAtMs ? '5h' : 'weekly';
@@ -308,6 +319,9 @@ export function createResumeScheduler({
       quotaGroupShort: matchedGroup?.shortName || preferredGroup || '',
       blockingWindow,
       targetResetAtMs,
+      explicitResetAtMs,
+      armedBucket5hResetAtMs: blocking.bucket5h?.resetAtMs || null,
+      armedBucketWeeklyResetAtMs: blocking.bucketWeekly?.resetAtMs || null,
       quotaLimitReached: true,
       armedWithExhaustedQuota: blocking.isExhausted,
       bucket5h: blocking.bucket5h,
@@ -401,6 +415,9 @@ export function createResumeScheduler({
     task.quotaGroupShort = timing.quotaGroupShort || task.quotaGroupShort;
     task.blockingWindow = timing.blockingWindow;
     task.targetResetAtMs = timing.targetResetAtMs;
+    task.explicitResetAtMs = timing.explicitResetAtMs;
+    task.armedBucket5hResetAtMs = timing.armedBucket5hResetAtMs;
+    task.armedBucketWeeklyResetAtMs = timing.armedBucketWeeklyResetAtMs;
     task.quotaLimitReached = true;
     task.armedWithExhaustedQuota = timing.armedWithExhaustedQuota;
     task.status = 'waiting';
@@ -425,10 +442,15 @@ export function createResumeScheduler({
   async function observeQuotaHit(conversationId, signal = {}) {
     if (!isConversationId(conversationId)) return null;
     const nowMs = now();
+    const baseText = signal.errorText || signal.diagnostic || '';
+    const refNowMs = signal.recordedAtMs || nowMs;
     const classified = signal.kind
       ? { isQuotaError: true, ...signal }
-      : classifyQuotaError(signal.errorText || signal.diagnostic || '', nowMs);
+      : classifyQuotaError(baseText, refNowMs);
     if (!classified.isQuotaError) return null;
+    const reparsed = signal.kind && (!signal.parsedResetAtMs || !signal.windowHint) && baseText
+      ? parseResetTimeFromText(baseText, refNowMs)
+      : null;
 
     const prev = observedQuotaHits.get(conversationId);
     const diagnostic = classified.diagnostic || signal.diagnostic || '';
@@ -451,8 +473,8 @@ export function createResumeScheduler({
       title: String(signal.title || '').trim(),
       lastUserInput: String(signal.lastUserInput || '').trim().slice(0, 400),
       workspacePaths,
-      parsedResetAtMs: signal.parsedResetAtMs || classified.resetAtMs || null,
-      windowHint: signal.windowHint || classified.windowHint || null,
+      parsedResetAtMs: signal.parsedResetAtMs || classified.resetAtMs || reparsed?.resetAtMs || null,
+      windowHint: signal.windowHint || classified.windowHint || reparsed?.windowHint || null,
       errorStepIdx: Number.isInteger(signal.errorStepIdx) ? signal.errorStepIdx : null,
       source,
       recordedAtMs: signal.recordedAtMs || (samePolledSignal ? prev.recordedAtMs : nowMs),
@@ -636,6 +658,9 @@ export function createResumeScheduler({
       quotaGroupShort: timing.quotaGroupShort,
       blockingWindow: timing.blockingWindow,
       targetResetAtMs: timing.targetResetAtMs,
+      explicitResetAtMs: timing.explicitResetAtMs,
+      armedBucket5hResetAtMs: timing.armedBucket5hResetAtMs,
+      armedBucketWeeklyResetAtMs: timing.armedBucketWeeklyResetAtMs,
       quotaLimitReached: timing.quotaLimitReached,
       armedWithExhaustedQuota: timing.armedWithExhaustedQuota,
       resumePrompt,
@@ -746,19 +771,26 @@ export function createResumeScheduler({
         if (blocking.isExhausted) {
           task.quotaLimitReached = true;
           task.armedWithExhaustedQuota = true;
+          task.armedBucket5hResetAtMs = blocking.bucket5h?.resetAtMs || null;
+          task.armedBucketWeeklyResetAtMs = blocking.bucketWeekly?.resetAtMs || null;
           if (task.status === 'standby') task.status = 'waiting';
           task.blockingWindow = blocking.blockingWindow;
           task.targetResetAtMs = blocking.targetResetAtMs;
         } else if (groupChanged) {
           // Never carry the old group's exhaustion flag onto a healthy group (prevents spurious quota_refreshed_early).
           task.armedWithExhaustedQuota = false;
+          task.armedBucket5hResetAtMs = blocking.bucket5h?.resetAtMs || null;
+          task.armedBucketWeeklyResetAtMs = blocking.bucketWeekly?.resetAtMs || null;
           if (!task.lastErrorText) {
             task.quotaLimitReached = false;
             if (task.status !== 'paused') task.status = 'standby';
             task.blockingWindow = 'none';
             task.targetResetAtMs = null;
+            task.explicitResetAtMs = null;
           } else {
-            task.targetResetAtMs = blocking.targetResetAtMs || null;
+            task.targetResetAtMs = task.explicitResetAtMs && task.explicitResetAtMs > now()
+              ? Math.max(task.explicitResetAtMs, blocking.targetResetAtMs || 0)
+              : (blocking.targetResetAtMs || null);
             task.blockingWindow = blocking.bucket5h?.resetAtMs === blocking.targetResetAtMs
               ? '5h'
               : blocking.bucketWeekly?.resetAtMs === blocking.targetResetAtMs
@@ -891,6 +923,9 @@ export function createResumeScheduler({
         task.armedWithExhaustedQuota = false;
         task.blockingWindow = 'none';
         task.targetResetAtMs = null;
+        task.explicitResetAtMs = null;
+        task.armedBucket5hResetAtMs = null;
+        task.armedBucketWeeklyResetAtMs = null;
         task.attempts = 0;
         task.nextAttemptAtMs = null;
         task.lastAttemptError = '';
@@ -1143,6 +1178,9 @@ export function createResumeScheduler({
         modelName: task.modelName,
         previousBlockingWindow: task.blockingWindow,
         previousTargetResetAtMs: task.targetResetAtMs,
+        armedBucket5hResetAtMs: task.armedBucket5hResetAtMs || null,
+        armedBucketWeeklyResetAtMs: task.armedBucketWeeklyResetAtMs || null,
+        minTargetResetAtMs: task.explicitResetAtMs || null,
         quotaLimitReached: true,
         armedWithExhaustedQuota: Boolean(task.armedWithExhaustedQuota),
         bufferMs,
@@ -1258,6 +1296,9 @@ export function createResumeScheduler({
           modelName: task.modelName,
           previousBlockingWindow: task.blockingWindow,
           previousTargetResetAtMs: task.targetResetAtMs,
+          armedBucket5hResetAtMs: task.armedBucket5hResetAtMs || null,
+          armedBucketWeeklyResetAtMs: task.armedBucketWeeklyResetAtMs || null,
+          minTargetResetAtMs: task.explicitResetAtMs || null,
           quotaLimitReached: true,
           armedWithExhaustedQuota: Boolean(task.armedWithExhaustedQuota),
           bufferMs,
@@ -1284,12 +1325,24 @@ export function createResumeScheduler({
             changed = true;
           }
         }
-        if (
-          !task.armedWithExhaustedQuota &&
-          (check.reason === 'still_exhausted' || check.reason === 'weekly_still_exhausted' || check.reason === 'awaiting_backend_refresh')
-        ) {
+        const isExhaustedReason =
+          check.reason === 'still_exhausted' ||
+          check.reason === 'weekly_still_exhausted' ||
+          check.reason === 'awaiting_backend_refresh';
+        if (!task.armedWithExhaustedQuota && isExhaustedReason) {
           task.armedWithExhaustedQuota = true;
+          if (check.group?.bucket5h?.resetAtMs) task.armedBucket5hResetAtMs = check.group.bucket5h.resetAtMs;
+          if (check.group?.bucketWeekly?.resetAtMs) task.armedBucketWeeklyResetAtMs = check.group.bucketWeekly.resetAtMs;
           changed = true;
+        } else if (isExhaustedReason && check.group) {
+          if (!task.armedBucket5hResetAtMs && check.group.bucket5h?.resetAtMs) {
+            task.armedBucket5hResetAtMs = check.group.bucket5h.resetAtMs;
+            changed = true;
+          }
+          if (!task.armedBucketWeeklyResetAtMs && check.group.bucketWeekly?.resetAtMs) {
+            task.armedBucketWeeklyResetAtMs = check.group.bucketWeekly.resetAtMs;
+            changed = true;
+          }
         }
         if (check.blockingWindow && check.blockingWindow !== 'none' && task.blockingWindow !== check.blockingWindow) {
           task.blockingWindow = check.blockingWindow;
@@ -1315,6 +1368,9 @@ export function createResumeScheduler({
                 modelName: task.modelName,
                 previousBlockingWindow: task.blockingWindow,
                 previousTargetResetAtMs: task.targetResetAtMs,
+                armedBucket5hResetAtMs: task.armedBucket5hResetAtMs || null,
+                armedBucketWeeklyResetAtMs: task.armedBucketWeeklyResetAtMs || null,
+                minTargetResetAtMs: task.explicitResetAtMs || null,
                 quotaLimitReached: true,
                 armedWithExhaustedQuota: Boolean(task.armedWithExhaustedQuota),
                 bufferMs,
