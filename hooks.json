@@ -6,6 +6,13 @@
         "command": "node ./scripts/quota-hook.mjs",
         "timeout": 5
       }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./scripts/pre-invocation-hook.mjs",
+        "timeout": 3
+      }
     ]
   }
 }

@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // Antigravity Stop lifecycle hook for Quota Auto-Resume.
-// Records quota-exhaustion stop events so the sidecar immediately knows which
-// conversations paused due to quota limits (works even without CDP).
+// Records quota-exhaustion stop events and clean normal-stop completions
+// (NO_TOOL_CALL + fullyIdle) so the sidecar can arm/auto-complete tasks even without CDP.
 
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
+import { atomicWriteJsonSync } from '../sidecars/quota_auto_resume/fs_utils.mjs';
 import { classifyQuotaError } from '../sidecars/quota_auto_resume/quota_errors.mjs';
 
 const MAX_EVENTS = 100;
@@ -35,10 +36,7 @@ function recordHookEvent(event) {
   filtered.unshift(event);
   const trimmed = filtered.slice(0, MAX_EVENTS);
 
-  mkdirSync(dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify({ updatedAtMs: Date.now(), events: trimmed }, null, 2) + '\n', 'utf8');
-  renameSync(tmp, filePath);
+  atomicWriteJsonSync(filePath, { updatedAtMs: Date.now(), events: trimmed });
 }
 
 function recordConversationContext(entry) {
@@ -66,10 +64,7 @@ function recordConversationContext(entry) {
     .slice(0, MAX_EVENTS);
   const trimmed = Object.fromEntries(entries);
 
-  mkdirSync(dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify({ updatedAtMs: Date.now(), conversations: trimmed }, null, 2) + '\n', 'utf8');
-  renameSync(tmp, filePath);
+  atomicWriteJsonSync(filePath, { updatedAtMs: Date.now(), conversations: trimmed });
 }
 
 async function main() {
@@ -85,9 +80,11 @@ async function main() {
     const conversationId = String(payload.conversationId || '').trim();
     const terminationReason = String(payload.terminationReason || '').trim();
     const errorText = String(payload.error || '').trim();
-    const modelName = String(payload.modelName || '').trim();
+    const rawModelName = String(payload.modelName || '').trim();
+    const modelName = /^(?:auto|default)$/i.test(rawModelName) ? '' : rawModelName;
     const lastUserInput = String(payload.lastUserInput || '').trim().slice(0, 400);
     const workspacePaths = Array.isArray(payload.workspacePaths) ? payload.workspacePaths : [];
+    const fullyIdle = payload.fullyIdle === true;
     const classified = classifyQuotaError(errorText);
 
     if (conversationId && (workspacePaths.length > 0 || lastUserInput || modelName)) {
@@ -102,6 +99,7 @@ async function main() {
     if (conversationId && isErrorStop && classified.isQuotaError) {
       try {
         recordHookEvent({
+          eventType: 'quota_error',
           conversationId,
           terminationReason,
           modelName,
@@ -112,6 +110,27 @@ async function main() {
           parsedResetAtMs: classified.resetAtMs,
           retryAfterSec: classified.retryAfterSec,
           windowHint: classified.windowHint,
+          recordedAtMs: Date.now(),
+        });
+      } catch {
+        // Never break the agent's Stop hook lifecycle on filesystem errors.
+      }
+    } else if (
+      conversationId &&
+      !isErrorStop &&
+      !errorText &&
+      terminationReason.toUpperCase() === 'NO_TOOL_CALL' &&
+      fullyIdle
+    ) {
+      try {
+        recordHookEvent({
+          eventType: 'normal_stop',
+          conversationId,
+          terminationReason,
+          fullyIdle: true,
+          modelName,
+          lastUserInput,
+          workspacePaths,
           recordedAtMs: Date.now(),
         });
       } catch {

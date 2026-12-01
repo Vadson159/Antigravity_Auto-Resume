@@ -3,7 +3,11 @@ import { loopbackFetch } from './loopback_fetch.mjs';
 
 export const isConversationId = value => typeof value === 'string' && /^[0-9a-f-]{36}$/i.test(value);
 
-export function runAgentApi(args, { projectId, timeout = 15_000, env = process.env, execFileImpl = execFile } = {}) {
+/**
+ * @param {string[]} args
+ * @param {{ projectId?: string, timeout?: number, env?: Record<string, any>, execFileImpl?: Function }} [options]
+ */
+export function runAgentApi(args, { projectId = undefined, timeout = 15_000, env = process.env, execFileImpl = execFile } = {}) {
   const childEnv = { ...env };
   if (projectId) childEnv.ANTIGRAVITY_PROJECT_ID = projectId;
   const exe = env.ANTIGRAVITY_AGENTAPI_EXE;

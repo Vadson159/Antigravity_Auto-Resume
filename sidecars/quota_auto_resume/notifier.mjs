@@ -74,6 +74,7 @@ function encodeHeaderValue(value) {
 function discordColorForEvent(event) {
   switch (event) {
     case 'resumed': return 0x22c55e;
+    case 'completed': return 0x10b981;
     case 'failed': return 0xef4444;
     case 'low_quota': return 0xf59e0b;
     case 'git_guard_paused': return 0xf97316;
@@ -84,6 +85,7 @@ function discordColorForEvent(event) {
 function ntfyTagsForEvent(event) {
   switch (event) {
     case 'resumed': return 'white_check_mark,rocket';
+    case 'completed': return 'tada,white_check_mark';
     case 'failed': return 'x,warning';
     case 'low_quota': return 'hourglass,warning';
     case 'git_guard_paused': return 'octagonal_sign,git';
@@ -91,7 +93,7 @@ function ntfyTagsForEvent(event) {
   }
 }
 
-export function buildWebhookRequest(provider, title, body, { url, chatId = '', event = 'info', meta = null } = {}) {
+export function buildWebhookRequest(provider, title, body, { url = '', chatId = '', event = 'info', meta = null } = {}) {
   const safeTitle = String(title || '').trim().slice(0, 160);
   const safeBody = String(body || '').trim().slice(0, 1000);
 
@@ -172,6 +174,46 @@ export function buildWebhookRequest(provider, title, body, { url, chatId = '', e
   };
 }
 
+function isRetryableWebhookStatus(status) {
+  return status === 408 || status === 429 || (status >= 500 && status <= 599);
+}
+
+function parseRetryAfterMs(res, fallbackMs) {
+  const header = res?.headers?.get?.('retry-after');
+  if (!header) return fallbackMs;
+  const sec = Number(String(header).trim());
+  if (Number.isFinite(sec) && sec > 0) {
+    return Math.max(fallbackMs, Math.min(10_000, Math.round(sec * 1000)));
+  }
+  const dateMs = Date.parse(header);
+  if (Number.isFinite(dateMs)) {
+    const delta = dateMs - Date.now();
+    if (delta > 0) return Math.max(fallbackMs, Math.min(10_000, Math.round(delta)));
+  }
+  return fallbackMs;
+}
+
+/**
+ * Checks whether a given notification event should be delivered via the configured webhook.
+ * Test and generic info events always bypass per-event filtering.
+ * @param {Record<string, any>} settings
+ * @param {string} event
+ * @returns {boolean}
+ */
+export function isWebhookEventEnabled(settings = {}, event = 'info') {
+  if (!settings?.webhookEnabled || !String(settings?.webhookUrl || '').trim()) {
+    return false;
+  }
+  if (!event || event === 'test' || event === 'info') {
+    return true;
+  }
+  const eventsMap = settings.webhookEvents;
+  if (eventsMap && typeof eventsMap === 'object' && Object.prototype.hasOwnProperty.call(eventsMap, event)) {
+    return Boolean(eventsMap[event]);
+  }
+  return event !== 'armed';
+}
+
 export async function sendWebhookNotification(
   title,
   body,
@@ -183,44 +225,83 @@ export async function sendWebhookNotification(
     meta = null,
     fetchImpl = fetch,
     timeoutMs = 6000,
+    maxRetries = 2,
+    retryDelayMs = 1000,
+    sleepImpl = ms => new Promise(resolve => setTimeout(resolve, ms)),
   } = {},
 ) {
   const cleanUrl = String(url || '').trim();
-  if (!cleanUrl) return { ok: false, provider: 'none', status: 0, error: 'missing_url' };
+  if (!cleanUrl) return { ok: false, provider: 'none', status: 0, error: 'missing_url', attempts: 0 };
   let parsed;
   try {
     parsed = new URL(cleanUrl);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      return { ok: false, provider: 'none', status: 0, error: 'invalid_protocol' };
+      return { ok: false, provider: 'none', status: 0, error: 'invalid_protocol', attempts: 0 };
     }
   } catch {
-    return { ok: false, provider: 'none', status: 0, error: 'invalid_url' };
+    return { ok: false, provider: 'none', status: 0, error: 'invalid_url', attempts: 0 };
   }
 
   const provider = detectWebhookProvider(cleanUrl, type);
   const req = buildWebhookRequest(provider, title, body, { url: cleanUrl, chatId, event, meta });
+  const retries = Math.max(0, Math.min(5, Math.floor(Number(maxRetries) || 0)));
+  const baseDelay = Math.max(0, Math.floor(Number(retryDelayMs) || 0));
 
-  try {
-    const res = await fetchImpl(req.url, {
-      method: req.method,
-      headers: req.headers,
-      body: req.body,
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!res.ok) {
-      return { ok: false, provider, status: res.status, error: `HTTP ${res.status}` };
+  let lastResult = { ok: false, provider, status: 0, error: 'request_failed', attempts: 0 };
+
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetchImpl(req.url, {
+        method: req.method,
+        headers: req.headers,
+        body: req.body,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (res.ok) {
+        return { ok: true, provider, status: res.status, error: '', attempts: attempt + 1 };
+      }
+      lastResult = { ok: false, provider, status: res.status, error: `HTTP ${res.status}`, attempts: attempt + 1 };
+      if (!isRetryableWebhookStatus(res.status) || attempt >= retries) {
+        return lastResult;
+      }
+      const delayMs = res.status === 429
+        ? parseRetryAfterMs(res, baseDelay * Math.pow(2, attempt))
+        : baseDelay * Math.pow(2, attempt);
+      if (delayMs > 0) await sleepImpl(delayMs);
+    } catch (err) {
+      lastResult = {
+        ok: false,
+        provider,
+        status: 0,
+        error: String(err?.message || err || 'request_failed').slice(0, 200),
+        attempts: attempt + 1,
+      };
+      if (attempt >= retries) {
+        return lastResult;
+      }
+      const delayMs = baseDelay * Math.pow(2, attempt);
+      if (delayMs > 0) await sleepImpl(delayMs);
     }
-    return { ok: true, provider, status: res.status, error: '' };
-  } catch (err) {
-    return {
-      ok: false,
-      provider,
-      status: 0,
-      error: String(err?.message || err || 'request_failed').slice(0, 200),
-    };
   }
+
+  return lastResult;
 }
 
+/**
+ * @param {string} title
+ * @param {string} body
+ * @param {{
+ *   settings?: Record<string, any>,
+ *   event?: string,
+ *   meta?: any,
+ *   forceDesktop?: boolean,
+ *   desktopNotifyImpl?: (title: string, body: string, opts?: any) => Promise<boolean>,
+ *   fetchImpl?: (input: any, init?: any) => Promise<any>,
+ *   webhookMaxRetries?: number,
+ *   webhookRetryDelayMs?: number,
+ *   sleepImpl?: (ms: number) => Promise<any>,
+ * }} [options]
+ */
 export async function dispatchNotification(
   title,
   body,
@@ -231,6 +312,9 @@ export async function dispatchNotification(
     forceDesktop = false,
     desktopNotifyImpl = sendDesktopNotification,
     fetchImpl = fetch,
+    webhookMaxRetries = 2,
+    webhookRetryDelayMs = 1000,
+    sleepImpl = undefined,
   } = {},
 ) {
   const shouldDesktop =
@@ -242,7 +326,7 @@ export async function dispatchNotification(
         : event === 'git_guard_paused'
           ? settings.gitGuardEnabled !== false
           : settings.notifyOnResume !== false);
-  const shouldWebhook = Boolean(settings.webhookEnabled && settings.webhookUrl);
+  const shouldWebhook = isWebhookEventEnabled(settings, event);
 
   const [desktopOk, webhookRes] = await Promise.all([
     shouldDesktop ? Promise.resolve(desktopNotifyImpl(title, body)).catch(() => false) : Promise.resolve(null),
@@ -254,6 +338,9 @@ export async function dispatchNotification(
           event,
           meta,
           fetchImpl,
+          maxRetries: webhookMaxRetries,
+          retryDelayMs: webhookRetryDelayMs,
+          ...(sleepImpl ? { sleepImpl } : {}),
         })
       : Promise.resolve(null),
   ]);

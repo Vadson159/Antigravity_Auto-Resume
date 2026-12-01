@@ -1,10 +1,20 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { atomicWriteJsonSync } from './fs_utils.mjs';
 import { loopbackFetch } from './loopback_fetch.mjs';
+import { getStateDir } from './settings.mjs';
 
 export const EXHAUSTED_THRESHOLD = 0.005; // <= 0.5% treated as exhausted (displays as 0%)
 export const BURN_WINDOW_MS = 30 * 60 * 1000; // 30-minute rolling window for burn-rate estimation
+export const HISTORY_RETENTION_MS = 72 * 60 * 60 * 1000; // 72-hour persistent ring buffer
+const SPARKLINE_WINDOW_5H_MS = 24 * 60 * 60 * 1000;
+const SPARKLINE_WINDOW_WEEKLY_MS = 72 * 60 * 60 * 1000;
 const MIN_BURN_SPAN_MS = 60 * 1000; // Require at least 1 minute of history for stable estimates
 const STALE_BURN_ACTIVITY_MS = 15 * 60 * 1000; // Ignore stale drops if quota hasn't moved for >15m
-const MAX_SAMPLES_PER_BUCKET = 200;
+const MAX_SAMPLES_PER_BUCKET = 500;
+const OLD_SAMPLE_MIN_SPACING_MS = 5 * 60 * 1000;
+const HISTORY_FLUSH_INTERVAL_MS = 60_000;
+const SNAPSHOT_FLUSH_INTERVAL_MS = 60_000;
 
 /**
  * Estimates quota burn rate and time-to-exhaustion from a short rolling history
@@ -86,6 +96,93 @@ export function computeBurnRate(samples = [], nowMs = Date.now(), resetAtMs = nu
     sampleCount: active.length,
     windowMinutes: Math.max(1, Math.round(elapsedMs / 60_000)),
   };
+}
+
+/**
+ * Computes usage analytics (total consumed %, reset count, min %) over a time window.
+ */
+export function computeBucketAnalytics(samples = [], nowMs = Date.now(), windowMs = SPARKLINE_WINDOW_5H_MS) {
+  if (!Array.isArray(samples) || samples.length === 0) return null;
+  const cutoff = nowMs - windowMs;
+  const inWindow = samples.filter(
+    s => s && Number.isFinite(s.atMs) && Number.isFinite(s.remainingFraction) && s.atMs >= cutoff && s.atMs <= nowMs + 5000,
+  );
+  if (inWindow.length < 2) return null;
+
+  let consumedFraction = 0;
+  let resets = 0;
+  let minPct = 100;
+
+  for (let i = 0; i < inWindow.length; i++) {
+    const cur = inWindow[i];
+    const pct = Number.isFinite(cur.remainingPct) ? cur.remainingPct : Math.round(cur.remainingFraction * 100);
+    if (pct < minPct) minPct = pct;
+    if (i === 0) continue;
+    const prev = inWindow[i - 1];
+    const jumpedUp = cur.remainingFraction > prev.remainingFraction + 0.05;
+    const resetRolled = Boolean(prev.resetAtMs && cur.resetAtMs && cur.resetAtMs > prev.resetAtMs + 10 * 60 * 1000);
+    if (jumpedUp || resetRolled) {
+      resets++;
+    } else if (cur.remainingFraction < prev.remainingFraction) {
+      consumedFraction += prev.remainingFraction - cur.remainingFraction;
+    }
+  }
+
+  const spanMs = Math.max(0, inWindow[inWindow.length - 1].atMs - inWindow[0].atMs);
+  return {
+    consumedPct: Math.round(consumedFraction * 100),
+    resets,
+    minPct,
+    sampleCount: inWindow.length,
+    spanHours: Math.round((spanMs / 3_600_000) * 10) / 10,
+  };
+}
+
+/**
+ * Downsamples persistent bucket history into a compact sparkline series [{ t, pct }].
+ */
+export function buildSparklineSeries(
+  samples = [],
+  nowMs = Date.now(),
+  { windowMs = SPARKLINE_WINDOW_5H_MS, maxPoints = 32 } = {},
+) {
+  if (!Array.isArray(samples) || samples.length < 2) return [];
+  const cutoff = nowMs - windowMs;
+  const inWindow = samples.filter(
+    s => s && Number.isFinite(s.atMs) && Number.isFinite(s.remainingFraction) && s.atMs >= cutoff && s.atMs <= nowMs + 5000,
+  );
+  if (inWindow.length < 2) return [];
+
+  const toPoint = s => ({
+    t: Math.round(s.atMs),
+    pct: Number.isFinite(s.remainingPct) ? s.remainingPct : Math.round(s.remainingFraction * 100),
+  });
+
+  if (inWindow.length <= maxPoints) {
+    return inWindow.map(toPoint);
+  }
+
+  const result = [toPoint(inWindow[0])];
+  const innerCount = maxPoints - 2;
+  const step = (inWindow.length - 2) / innerCount;
+  for (let i = 0; i < innerCount; i++) {
+    const start = 1 + Math.floor(i * step);
+    const end = Math.min(inWindow.length - 1, 1 + Math.floor((i + 1) * step));
+    let chosen = inWindow[start];
+    let maxDev = -1;
+    const prevPct = result[result.length - 1].pct;
+    for (let j = start; j < end; j++) {
+      const p = toPoint(inWindow[j]);
+      const dev = Math.abs(p.pct - prevPct);
+      if (dev > maxDev) {
+        maxDev = dev;
+        chosen = inWindow[j];
+      }
+    }
+    result.push(toPoint(chosen));
+  }
+  result.push(toPoint(inWindow[inWindow.length - 1]));
+  return result;
 }
 
 function parseResetMs(value) {
@@ -264,12 +361,12 @@ export function matchQuotaGroup(groups, modelName = '', preferredGroup = '') {
     let bestScore = -1;
     for (const g of groups) {
       let score = 0;
-      const gName = g.displayName.toLowerCase();
-      const gShort = g.shortName.toLowerCase();
-      const gDesc = g.description.toLowerCase();
+      const gName = String(g.displayName || '').toLowerCase();
+      const gShort = String(g.shortName || '').toLowerCase();
+      const gDesc = String(g.description || '').toLowerCase();
 
       if (
-        g.modelsInGroup.some(m => {
+        (Array.isArray(g.modelsInGroup) ? g.modelsInGroup : []).some(m => {
           if (cleanModel.includes(m) || m.includes(cleanModel)) return true;
           const nm = normToken(m);
           return Boolean(nm && (normModel.includes(nm) || nm.includes(normModel)));
@@ -474,14 +571,161 @@ export function createQuotaTracker(options = {}) {
   const fetchImpl = options.fetchImpl || loopbackFetch;
   const now = options.now || Date.now;
   const ttlMs = options.ttlMs ?? 5000;
+  const onError = options.onError || ((msg, err) => {
+    try { console.error(msg, err?.message || err); } catch {}
+  });
+
+  const shouldPersist = options.persistHistory !== false && Boolean(
+    options.historyFilePath ||
+    options.stateDir ||
+    options.env === undefined ||
+    options.env === process.env ||
+    options.env?.QUOTA_AUTO_RESUME_STATE_DIR,
+  );
+  const resolvedStateDir = shouldPersist ? (options.stateDir || getStateDir(env)) : null;
+  const historyFilePath = options.historyFilePath || (resolvedStateDir ? join(resolvedStateDir, 'quota_history.json') : null);
+  const snapshotFilePath = options.snapshotFilePath || (resolvedStateDir ? join(resolvedStateDir, 'quota_snapshot.json') : null);
 
   let cached = { groups: [], cloudPaygo: false, fetchedAtMs: 0, source: 'none' };
   let rendererFallback = null;
   let inFlight = null;
+  let historyDirty = false;
+  let lastHistoryFlushMs = 0;
+  let lastSnapshotFlushMs = 0;
+  let lastSnapshotSig = '';
   const sampleHistory = new Map(); // `${group.displayName}::${bucket.window}` -> [{ atMs, remainingFraction, remainingPct, resetAtMs }]
+
+  function pruneAndCompactBucket(arr, ts) {
+    const cutoff = ts - HISTORY_RETENTION_MS;
+    while (arr.length > 2 && arr[0].atMs < cutoff) arr.shift();
+
+    // Compact older samples (> BURN_WINDOW_MS + 5m) to keep ring-buffer lightweight while preserving transitions.
+    const recentCutoff = ts - BURN_WINDOW_MS - 5 * 60_000;
+    if (arr.length > 60) {
+      const compacted = [];
+      for (let i = 0; i < arr.length; i++) {
+        const cur = arr[i];
+        if (cur.atMs >= recentCutoff || compacted.length === 0 || i === arr.length - 1) {
+          compacted.push(cur);
+          continue;
+        }
+        const prev = compacted[compacted.length - 1];
+        const pctDelta = Math.abs((cur.remainingPct ?? 0) - (prev.remainingPct ?? 0));
+        const resetChanged = Boolean(prev.resetAtMs && cur.resetAtMs && Math.abs(cur.resetAtMs - prev.resetAtMs) > 10 * 60_000);
+        if (pctDelta >= 2 || resetChanged || cur.atMs - prev.atMs >= OLD_SAMPLE_MIN_SPACING_MS) {
+          compacted.push(cur);
+        }
+      }
+      arr.length = 0;
+      arr.push(...compacted);
+    }
+
+    if (arr.length > MAX_SAMPLES_PER_BUCKET) {
+      arr.splice(0, arr.length - MAX_SAMPLES_PER_BUCKET);
+    }
+  }
+
+  function loadHistory() {
+    if (!historyFilePath) return;
+    try {
+      const parsed = JSON.parse(readFileSync(historyFilePath, 'utf8').replace(/^\uFEFF/, ''));
+      const buckets = parsed?.buckets && typeof parsed.buckets === 'object' ? parsed.buckets : null;
+      if (!buckets) return;
+      const ts = now();
+      for (const [key, list] of Object.entries(buckets)) {
+        if (!Array.isArray(list)) continue;
+        const cleaned = [];
+        for (const pt of list) {
+          if (!pt || typeof pt !== 'object') continue;
+          const atMs = Number(pt.atMs);
+          const remainingFraction = Number(pt.remainingFraction);
+          if (!Number.isFinite(atMs) || !Number.isFinite(remainingFraction)) continue;
+          if (ts - atMs > HISTORY_RETENTION_MS || atMs > ts + 60_000) continue;
+          const clamped = Math.max(0, Math.min(1, remainingFraction));
+          cleaned.push({
+            atMs: Math.round(atMs),
+            remainingFraction: clamped,
+            remainingPct: Number.isFinite(Number(pt.remainingPct)) ? Math.round(Number(pt.remainingPct)) : Math.round(clamped * 100),
+            resetAtMs: Number.isFinite(Number(pt.resetAtMs)) && Number(pt.resetAtMs) > 0 ? Math.round(Number(pt.resetAtMs)) : null,
+          });
+        }
+        cleaned.sort((a, b) => a.atMs - b.atMs);
+        pruneAndCompactBucket(cleaned, ts);
+        if (cleaned.length > 0) {
+          sampleHistory.set(key, cleaned);
+        }
+      }
+    } catch {}
+  }
+
+  function flushHistory(force = false) {
+    if (!historyFilePath) return false;
+    if (!force && !historyDirty) return false;
+    const ts = now();
+    if (!force && lastHistoryFlushMs > 0 && ts - lastHistoryFlushMs < HISTORY_FLUSH_INTERVAL_MS) {
+      return false;
+    }
+    try {
+      const buckets = {};
+      for (const [key, arr] of sampleHistory.entries()) {
+        if (arr.length > 0) buckets[key] = arr;
+      }
+      atomicWriteJsonSync(historyFilePath, {
+        version: 1,
+        updatedAtMs: ts,
+        retentionHours: Math.round(HISTORY_RETENTION_MS / 3_600_000),
+        buckets,
+      });
+      historyDirty = false;
+      lastHistoryFlushMs = ts;
+      return true;
+    } catch (err) {
+      onError('[quota-auto-resume] failed to save quota history:', err);
+      return false;
+    }
+  }
+
+  function persistSnapshot(enrichedGroups, ts, source) {
+    if (!snapshotFilePath || !Array.isArray(enrichedGroups) || enrichedGroups.length === 0) return;
+    const sig = enrichedGroups
+      .map(g => `${g.displayName}:${(g.buckets || []).map(b => `${b.window}=${b.remainingPct}/${b.resetAtMs || 0}/${b.burnRate?.etaMinutes || ''}`).join(',')}`)
+      .join('|');
+    if (sig === lastSnapshotSig && ts - lastSnapshotFlushMs < SNAPSHOT_FLUSH_INTERVAL_MS) {
+      return;
+    }
+    try {
+      const compactGroups = enrichedGroups.map(g => ({
+        displayName: g.displayName,
+        shortName: g.shortName,
+        description: g.description,
+        modelsInGroup: g.modelsInGroup,
+        buckets: (g.buckets || []).map(b => ({
+          window: b.window,
+          displayName: b.displayName,
+          remainingFraction: b.remainingFraction,
+          remainingPct: b.remainingPct,
+          exhausted: b.exhausted,
+          resetAtMs: b.resetAtMs,
+          burnRate: b.burnRate || null,
+        })),
+      }));
+      atomicWriteJsonSync(snapshotFilePath, {
+        updatedAtMs: ts,
+        source,
+        groups: compactGroups,
+      });
+      lastSnapshotSig = sig;
+      lastSnapshotFlushMs = ts;
+    } catch (err) {
+      onError('[quota-auto-resume] failed to save quota snapshot:', err);
+    }
+  }
+
+  loadHistory();
 
   function recordSamples(groups, ts) {
     if (!Array.isArray(groups) || !groups.length) return;
+    let significantChange = false;
     for (const g of groups) {
       if (!g || !Array.isArray(g.buckets)) continue;
       for (const b of g.buckets) {
@@ -502,24 +746,23 @@ export function createQuotaTracker(options = {}) {
         if (prev) {
           const jumpedUp = point.remainingFraction > prev.remainingFraction + 0.02;
           const resetRolled = Boolean(prev.resetAtMs && point.resetAtMs && point.resetAtMs > prev.resetAtMs + 10 * 60 * 1000);
-          if (jumpedUp || resetRolled) {
-            arr.length = 0;
-            arr.push(point);
-            continue;
-          }
           const changed = Math.abs(point.remainingFraction - prev.remainingFraction) >= 0.001 || point.resetAtMs !== prev.resetAtMs;
           if (!changed && ts - prev.atMs < 30_000) {
             continue;
           }
+          if (jumpedUp || resetRolled || Math.abs(point.remainingPct - prev.remainingPct) >= 1) {
+            significantChange = true;
+          }
+        } else {
+          significantChange = true;
         }
         arr.push(point);
-        // Prune samples older than rolling window + small margin
-        const cutoff = ts - BURN_WINDOW_MS - 60_000;
-        while (arr.length > 2 && arr[0].atMs < cutoff) arr.shift();
-        if (arr.length > MAX_SAMPLES_PER_BUCKET) {
-          arr.splice(0, arr.length - MAX_SAMPLES_PER_BUCKET);
-        }
+        pruneAndCompactBucket(arr, ts);
+        historyDirty = true;
       }
+    }
+    if (historyDirty) {
+      flushHistory(significantChange);
     }
   }
 
@@ -528,8 +771,12 @@ export function createQuotaTracker(options = {}) {
     return groups.map(g => {
       const buckets = (g.buckets || []).map(b => {
         const key = `${g.displayName}::${b.window}`;
-        const burnRate = computeBurnRate(sampleHistory.get(key) || [], ts, b.resetAtMs);
-        return { ...b, burnRate };
+        const history = sampleHistory.get(key) || [];
+        const burnRate = computeBurnRate(history, ts, b.resetAtMs);
+        const winMs = b.window === 'weekly' ? SPARKLINE_WINDOW_WEEKLY_MS : SPARKLINE_WINDOW_5H_MS;
+        const sparkline = buildSparklineSeries(history, ts, { windowMs: winMs, maxPoints: 32 });
+        const analytics = computeBucketAnalytics(history, ts, SPARKLINE_WINDOW_5H_MS);
+        return { ...b, burnRate, sparkline, analytics };
       });
       return {
         ...g,
@@ -545,7 +792,9 @@ export function createQuotaTracker(options = {}) {
     const ts = now();
     const groups = normalizeQuotaGroups(rawGroups);
     recordSamples(groups, ts);
-    rendererFallback = { groups: enrichGroupsWithBurnRate(groups, ts), fetchedAtMs: ts, source: 'renderer' };
+    const enriched = enrichGroupsWithBurnRate(groups, ts);
+    rendererFallback = { groups: enriched, fetchedAtMs: ts, source: 'renderer' };
+    persistSnapshot(enriched, ts, 'renderer');
   }
 
   async function fetchFromLanguageServer() {
@@ -580,7 +829,9 @@ export function createQuotaTracker(options = {}) {
           }
         } catch {}
       }
-      return { groups: enrichGroupsWithBurnRate(groups, ts), cloudPaygo, fetchedAtMs: ts, source: 'ls' };
+      const enriched = enrichGroupsWithBurnRate(groups, ts);
+      persistSnapshot(enriched, ts, 'ls');
+      return { groups: enriched, cloudPaygo, fetchedAtMs: ts, source: 'ls' };
     } catch {
       return null;
     }
@@ -633,6 +884,7 @@ export function createQuotaTracker(options = {}) {
     getSnapshot,
     getCached,
     observeRendererQuota,
+    flushHistory,
     getBurnHistory: () => Object.fromEntries([...sampleHistory.entries()].map(([k, v]) => [k, v.slice()])),
   };
 }

@@ -1,0 +1,23 @@
+{
+  "compilerOptions": {
+    "target": "ES2024",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2024"],
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": false,
+    "skipLibCheck": true,
+    "types": []
+  },
+  "include": [
+    "types/**/*.d.ts",
+    "scripts/**/*.mjs",
+    "sidecars/quota_auto_resume/**/*.mjs"
+  ],
+  "exclude": [
+    "node_modules",
+    "sidecars/quota_auto_resume/ui/*.js"
+  ]
+}

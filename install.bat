@@ -75,9 +75,9 @@ echo.
 
 echo [3/5] Copying plugin files...
 if defined LOG_FILE (
-  robocopy "%SRC%" "%DEST%" /MIR /XD .git .github tests node_modules /XF .gitignore .gitattributes install.bat install.sh uninstall.bat uninstall.sh .update-in-progress /R:3 /W:2 >"%LOG_FILE%" 2>&1
+  robocopy "%SRC%" "%DEST%" /MIR /XD .git .github docs tests types node_modules /XF .gitignore .gitattributes jsconfig.json install.bat install.sh uninstall.bat uninstall.sh .update-in-progress /R:3 /W:2 >"%LOG_FILE%" 2>&1
 ) else (
-  robocopy "%SRC%" "%DEST%" /MIR /XD .git .github tests node_modules /XF .gitignore .gitattributes install.bat install.sh uninstall.bat uninstall.sh .update-in-progress /R:3 /W:2 >nul 2>&1
+  robocopy "%SRC%" "%DEST%" /MIR /XD .git .github docs tests types node_modules /XF .gitignore .gitattributes jsconfig.json install.bat install.sh uninstall.bat uninstall.sh .update-in-progress /R:3 /W:2 >nul 2>&1
 )
 set "RC=%ERRORLEVEL%"
 
@@ -101,7 +101,7 @@ echo.
 
 echo [4/5] Verifying installed files...
 set "MISSING=0"
-for %%F in ("plugin.json" "hooks.json" "scripts\quota-hook.mjs" "scripts\auto-resume-cli.mjs" "skills\auto-resume\SKILL.md" "sidecars\quota_auto_resume\sidecar.json" "sidecars\quota_auto_resume\server.mjs" "sidecars\quota_auto_resume\widget_shared.mjs" "assets\logo.svg") do (
+for %%F in ("plugin.json" "hooks.json" "mcp_config.json" "scripts\quota-hook.mjs" "scripts\pre-invocation-hook.mjs" "scripts\mcp-server.mjs" "scripts\auto-resume-cli.mjs" "skills\auto-resume\SKILL.md" "sidecars\quota_auto_resume\sidecar.json" "sidecars\quota_auto_resume\server.mjs" "sidecars\quota_auto_resume\version.mjs" "sidecars\quota_auto_resume\prompt_expander.mjs" "sidecars\quota_auto_resume\queue_policy.mjs" "sidecars\quota_auto_resume\state_store.mjs" "sidecars\quota_auto_resume\widget_shared.mjs" "sidecars\quota_auto_resume\ui\sidebar.html" "sidecars\quota_auto_resume\ui\sidebar_core.js" "sidecars\quota_auto_resume\ui\widget_studio.js" "sidecars\quota_auto_resume\cdp\client.mjs" "sidecars\quota_auto_resume\cdp\dom_scanner.mjs" "sidecars\quota_auto_resume\cdp\widget_assets.mjs" "assets\logo.svg") do (
   if exist "%DEST%\%%~F" (
     echo       [OK] %%~F
   ) else (

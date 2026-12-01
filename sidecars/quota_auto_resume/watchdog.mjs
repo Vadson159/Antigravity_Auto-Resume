@@ -2,14 +2,31 @@ import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { loopbackFetch } from './loopback_fetch.mjs';
 
+function collectWatchFiles(rootDir) {
+  const files = [];
+  const walk = dir => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!entry.name.startsWith('.') && entry.name !== 'node_modules') walk(full);
+      } else if (/\.(mjs|js|json|html|css)$/.test(entry.name)) {
+        files.push(full);
+      }
+    }
+  };
+  walk(rootDir);
+  files.sort();
+  return files;
+}
+
 export function startSelfReloadWatcher(directory, onChanged, { pollMs = 1500, settleMs = 1500 } = {}) {
   const pluginDirectory = resolve(directory, '../..');
   const snapshot = () => {
     try {
       if (existsSync(join(pluginDirectory, '.update-in-progress'))) return null;
-      const files = readdirSync(directory).filter(name => /\.(mjs|js|json|html|css)$/.test(name)).sort();
+      const files = collectWatchFiles(directory);
       return JSON.stringify(
-        [...files.map(name => join(directory, name)), join(pluginDirectory, 'plugin.json')].map(file => {
+        [...files, join(pluginDirectory, 'plugin.json')].map(file => {
           const stat = statSync(file);
           return [file, stat.mtimeMs, stat.size];
         }),

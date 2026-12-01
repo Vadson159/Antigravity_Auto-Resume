@@ -9,12 +9,12 @@ mkdir -p "${DEST}"
 touch "${DEST}/.update-in-progress"
 trap 'rm -f "${DEST}/.update-in-progress"' EXIT
 
-for item in plugin.json package.json hooks.json README.md LICENSE assets scripts skills sidecars; do
+for item in plugin.json package.json hooks.json mcp_config.json README.md LICENSE assets scripts skills sidecars; do
   rm -rf "${DEST:?}/${item}"
   cp -R "${SRC}/${item}" "${DEST}/${item}"
 done
 
-chmod +x "${DEST}/scripts/quota-hook.mjs" "${DEST}/scripts/auto-resume-cli.mjs"
+chmod +x "${DEST}/scripts/quota-hook.mjs" "${DEST}/scripts/pre-invocation-hook.mjs" "${DEST}/scripts/mcp-server.mjs" "${DEST}/scripts/auto-resume-cli.mjs"
 rm -f "${DEST}/.update-in-progress"
 
 echo ""

@@ -7,11 +7,13 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loopbackFetch } from '../sidecars/quota_auto_resume/loopback_fetch.mjs';
+import { isConversationId } from '../sidecars/quota_auto_resume/host_bridge.mjs';
 import { createSettingsStore, getStateDir } from '../sidecars/quota_auto_resume/settings.mjs';
+import { saveHandoffCheckpoint } from '../sidecars/quota_auto_resume/state_store.mjs';
 import { formatCountdown, formatDurationShort } from '../sidecars/quota_auto_resume/widget_shared.mjs';
 
 const BOOLEAN_FLAGS = new Set(['json', 'help']);
-const MULTI_FLAGS = new Set(['workspace']);
+const MULTI_FLAGS = new Set(['workspace', 'file']);
 
 export function parseArgv(argv = []) {
   const positionals = [];
@@ -168,12 +170,16 @@ export async function runCli(argv = [], { env = process.env, fetchImpl = loopbac
       '  status [--conversation <id>] [--json]                 Show timers, burn rates, queue & status',
       '  list [--json]                                         List armed conversations in priority order',
       '  arm <conversationId> [--prompt "..."] [--group "..."] Arm conversation for auto-resume',
-      '      [--loop once|until_done] [--max-cycles N] [--model "..."] [--workspace <path>]',
+      '      [--loop once|until_done] [--max-cycles N] [--at HH:MM | --in <min>] [--model "..."] [--workspace <path>]',
       '  disarm <conversationId>                               Cancel auto-resume for conversation',
-      '  update <conversationId> [--prompt "..."] [--group "..."] [--loop ...] [--max-cycles N] [--priority N]',
+      '  update <conversationId> [--prompt "..."] [--group "..."] [--loop ...] [--max-cycles N] [--priority N] [--at HH:MM | --in <min>]',
+      '  snooze <conversationId> <minutes>                     Delay a queued task by N minutes',
       '  reorder <conversationId> <up|down|N>                  Change queue priority order',
-      '  unpause <conversationId>                              Accept git changes and resume waiting',
+      '  pause-all | unpause-all | clear-queue                 Bulk actions across the armed queue',
+      '  unpause <conversationId>                              Accept git changes or resume a paused task',
       '  resume-now <conversationId>                           Trigger resume immediately',
+      '  checkpoint <conversationId> --done "..." --next "..." Save Graceful Checkpoint for {handoff}',
+      '      [--files "a.mjs,b.mjs"] [--file <path>]',
       '  refresh                                               Force-refresh quota timers',
       '  clear-history                                         Clear recent activity log',
       '  test-notify                                           Send a test desktop + webhook alert',
@@ -236,6 +242,8 @@ export async function runCli(argv = [], { env = process.env, fetchImpl = loopbac
       ...(typeof flags.loop === 'string' ? { loopMode: flags.loop } : {}),
       ...(flags['max-cycles'] !== undefined ? { maxCycles: Number(flags['max-cycles']) } : {}),
       ...(flags.priority !== undefined ? { priority: Number(flags.priority) } : {}),
+      ...(typeof flags.at === 'string' ? { scheduleTime: flags.at } : {}),
+      ...(flags.in !== undefined ? { delayMinutes: Number(flags.in) } : {}),
       ...(typeof flags['last-task'] === 'string' ? { lastUserInput: flags['last-task'] } : {}),
       ...(workspaces.length ? { workspacePaths: workspaces } : {}),
     };
@@ -276,12 +284,38 @@ export async function runCli(argv = [], { env = process.env, fetchImpl = loopbac
       ...(typeof flags.loop === 'string' ? { loopMode: flags.loop } : {}),
       ...(flags['max-cycles'] !== undefined ? { maxCycles: Number(flags['max-cycles']) } : {}),
       ...(flags.priority !== undefined ? { priority: Number(flags.priority) } : {}),
+      ...(typeof flags.at === 'string' ? { scheduleTime: flags.at } : {}),
+      ...(flags.in !== undefined ? { delayMinutes: Number(flags.in) } : {}),
     };
     const res = await call('/api/update-task', payload);
     if (!res.connected) return { exitCode: 1, output: JSON.stringify({ ok: false, error: 'Auto-Resume sidecar is not running.' }) };
     return {
       exitCode: res.ok && res.data?.ok ? 0 : 1,
       output: asJson ? JSON.stringify(res.data, null, 2) : res.data?.ok ? `Updated ${conversationId}` : `Task not found: ${conversationId}`,
+      data: res.data,
+    };
+  }
+
+  if (command === 'snooze') {
+    const conversationId = args[0] || flags.conversation || '';
+    const minutes = Number(args[1] ?? flags.minutes ?? 15);
+    if (!conversationId) return { exitCode: 1, output: JSON.stringify({ ok: false, error: 'Usage: snooze <conversationId> <minutes>' }) };
+    const res = await call('/api/snooze-task', { conversationId, minutes });
+    if (!res.connected) return { exitCode: 1, output: JSON.stringify({ ok: false, error: 'Auto-Resume sidecar is not running.' }) };
+    return {
+      exitCode: res.ok && res.data?.ok ? 0 : 1,
+      output: asJson ? JSON.stringify(res.data, null, 2) : res.data?.ok ? `Snoozed ${conversationId} (+${minutes}m)` : `Task not found: ${conversationId}`,
+      data: res.data,
+    };
+  }
+
+  if (command === 'pause-all' || command === 'unpause-all' || command === 'clear-queue') {
+    const route = command === 'pause-all' ? '/api/pause-all' : command === 'unpause-all' ? '/api/unpause-all' : '/api/clear-queue';
+    const res = await call(route, {});
+    if (!res.connected) return { exitCode: 1, output: JSON.stringify({ ok: false, error: 'Auto-Resume sidecar is not running.' }) };
+    return {
+      exitCode: res.ok ? 0 : 1,
+      output: asJson ? JSON.stringify(res.data, null, 2) : JSON.stringify(res.data),
       data: res.data,
     };
   }
@@ -326,6 +360,42 @@ export async function runCli(argv = [], { env = process.env, fetchImpl = loopbac
       output: asJson ? JSON.stringify(res.data, null, 2) : JSON.stringify(res.data),
       data: res.data,
     };
+  }
+
+  if (command === 'checkpoint') {
+    const conversationId = args[0] || flags.conversation || '';
+    if (!conversationId || !isConversationId(conversationId)) {
+      return { exitCode: 1, output: JSON.stringify({ ok: false, error: 'Missing or invalid conversationId' }) };
+    }
+    const files = [
+      ...(Array.isArray(flags.file) ? flags.file : []),
+      ...(typeof flags.files === 'string' ? flags.files.split(',').map(s => s.trim()).filter(Boolean) : []),
+    ];
+    const payload = {
+      conversationId,
+      done: typeof flags.done === 'string' ? flags.done : '',
+      nextStep: typeof flags.next === 'string' ? flags.next : (typeof flags['next-step'] === 'string' ? flags['next-step'] : ''),
+      files,
+    };
+    const res = await call('/api/save-checkpoint', payload);
+    if (res.connected) {
+      return {
+        exitCode: res.ok && res.data?.ok ? 0 : 1,
+        output: asJson ? JSON.stringify(res.data, null, 2) : res.ok ? `Saved checkpoint for ${conversationId}` : `Error: ${res.error}`,
+        data: res.data,
+      };
+    }
+    try {
+      const checkpoint = saveHandoffCheckpoint(getStateDir(env), conversationId, payload);
+      const data = { ok: true, offline: true, checkpoint };
+      return {
+        exitCode: 0,
+        output: asJson ? JSON.stringify(data, null, 2) : `Saved checkpoint (offline) for ${conversationId}`,
+        data,
+      };
+    } catch (err) {
+      return { exitCode: 1, output: JSON.stringify({ ok: false, error: String(err?.message || err) }) };
+    }
   }
 
   if (command === 'refresh') {

@@ -42,6 +42,11 @@ export const PROMPT_PRESETS = Object.freeze({
       label: 'Context {lastTask}',
       prompt: 'Continue working on: {lastTask}',
     }),
+    Object.freeze({
+      id: 'handoff',
+      label: 'Checkpoint {handoff}',
+      prompt: 'Continue from checkpoint: {handoff}',
+    }),
   ]),
   ru: Object.freeze([
     Object.freeze({
@@ -68,6 +73,11 @@ export const PROMPT_PRESETS = Object.freeze({
       id: 'context',
       label: 'Контекст {lastTask}',
       prompt: 'Продолжи работу над задачей: {lastTask}',
+    }),
+    Object.freeze({
+      id: 'handoff',
+      label: 'Чекпоинт {handoff}',
+      prompt: 'Продолжи с чекпоинта: {handoff}',
     }),
   ]),
 });

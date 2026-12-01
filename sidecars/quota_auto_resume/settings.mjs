@@ -1,6 +1,7 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
+import { atomicWriteJsonSync } from './fs_utils.mjs';
 import { detectWidgetPreset } from './widget_shared.mjs';
 
 export const WIDGET_PRESETS = Object.freeze({
@@ -84,6 +85,24 @@ const PRESET_VISUAL_KEYS = Object.keys(WIDGET_PRESETS.default);
 const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
 const HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
+export const WEBHOOK_EVENT_KEYS = Object.freeze([
+  'resumed',
+  'completed',
+  'failed',
+  'low_quota',
+  'git_guard_paused',
+  'armed',
+]);
+
+export const DEFAULT_WEBHOOK_EVENTS = Object.freeze({
+  resumed: true,
+  completed: true,
+  failed: true,
+  low_quota: true,
+  git_guard_paused: true,
+  armed: false,
+});
+
 export const DEFAULT_WIDGET_SETTINGS = Object.freeze({
   preset: 'default',
   ...WIDGET_PRESETS.default,
@@ -117,16 +136,22 @@ export const DEFAULT_SETTINGS = Object.freeze({
   gitGuardEnabled: true,
   lowQuotaWarningEnabled: true,
   lowQuotaWarningPct: 15,
+  gracefulCheckpointEnabled: true,
+  gracefulCheckpointPct: 5,
+  gracefulCheckpointEtaMin: 3,
   keepAwakeOn5h: false,
+  keepAwakeAcOnly: false,
   notifyOnResume: true,
   notifyOnArm: false,
   webhookEnabled: false,
   webhookType: 'auto', // 'auto' | 'telegram' | 'discord' | 'slack' | 'ntfy' | 'generic'
   webhookUrl: '',
   webhookTelegramChatId: '',
+  webhookEvents: DEFAULT_WEBHOOK_EVENTS,
   language: 'auto', // 'auto' | 'en' | 'ru'
   showInlineCheckbox: true,
   showBothTimersInline: true,
+  customPromptPresets: Object.freeze([]),
   widget: DEFAULT_WIDGET_SETTINGS,
 });
 
@@ -164,13 +189,57 @@ function sanitizeWebhookUrl(value, fallback) {
   return fallback;
 }
 
+export function sanitizeWebhookEvents(raw, base = DEFAULT_WEBHOOK_EVENTS) {
+  const next = {
+    ...DEFAULT_WEBHOOK_EVENTS,
+    ...(base && typeof base === 'object' ? base : {}),
+  };
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const key of WEBHOOK_EVENT_KEYS) {
+      if (typeof raw[key] === 'boolean') next[key] = raw[key];
+    }
+  }
+  const clean = {};
+  for (const key of WEBHOOK_EVENT_KEYS) {
+    clean[key] = Boolean(next[key]);
+  }
+  return clean;
+}
+
+export function sanitizeCustomPromptPresets(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (let i = 0; i < raw.length && out.length < 20; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object') continue;
+    const label = String(item.label || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 40);
+    const prompt = String(item.prompt || '').trim().slice(0, 2000);
+    if (!label || !prompt) continue;
+    let id = String(item.id || '')
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 48);
+    if (!id) id = `custom_${out.length + 1}`;
+    if (seen.has(id)) {
+      let suffix = 2;
+      while (seen.has(`${id}_${suffix}`)) suffix++;
+      id = `${id}_${suffix}`;
+    }
+    seen.add(id);
+    out.push({ id, label, prompt });
+  }
+  return out;
+}
+
 export function sanitizeWidgetSettings(raw, base = DEFAULT_WIDGET_SETTINGS) {
   if (raw === null) return { ...DEFAULT_WIDGET_SETTINGS };
 
+  /** @type {Record<string, any>} */
   const baseWidget = {
     ...DEFAULT_WIDGET_SETTINGS,
     ...(base && typeof base === 'object' ? base : {}),
   };
+  /** @type {Record<string, any>} */
   const next = { ...baseWidget };
 
   if (!raw || typeof raw !== 'object') {
@@ -235,9 +304,12 @@ export function sanitizeWidgetSettings(raw, base = DEFAULT_WIDGET_SETTINGS) {
 }
 
 export function sanitizeSettings(raw = {}, base = DEFAULT_SETTINGS) {
+  /** @type {Record<string, any>} */
   const next = {
     ...DEFAULT_SETTINGS,
     ...base,
+    webhookEvents: sanitizeWebhookEvents(undefined, base?.webhookEvents || DEFAULT_WEBHOOK_EVENTS),
+    customPromptPresets: sanitizeCustomPromptPresets(base?.customPromptPresets || []),
     widget: sanitizeWidgetSettings(undefined, base?.widget || DEFAULT_WIDGET_SETTINGS),
   };
 
@@ -271,7 +343,15 @@ export function sanitizeSettings(raw = {}, base = DEFAULT_SETTINGS) {
   if (raw.lowQuotaWarningPct !== undefined) {
     next.lowQuotaWarningPct = clampInt(raw.lowQuotaWarningPct, 5, 50, next.lowQuotaWarningPct);
   }
+  if (typeof raw.gracefulCheckpointEnabled === 'boolean') next.gracefulCheckpointEnabled = raw.gracefulCheckpointEnabled;
+  if (raw.gracefulCheckpointPct !== undefined) {
+    next.gracefulCheckpointPct = clampInt(raw.gracefulCheckpointPct, 1, 25, next.gracefulCheckpointPct);
+  }
+  if (raw.gracefulCheckpointEtaMin !== undefined) {
+    next.gracefulCheckpointEtaMin = clampInt(raw.gracefulCheckpointEtaMin, 1, 30, next.gracefulCheckpointEtaMin);
+  }
   if (typeof raw.keepAwakeOn5h === 'boolean') next.keepAwakeOn5h = raw.keepAwakeOn5h;
+  if (typeof raw.keepAwakeAcOnly === 'boolean') next.keepAwakeAcOnly = raw.keepAwakeAcOnly;
   if (typeof raw.notifyOnResume === 'boolean') next.notifyOnResume = raw.notifyOnResume;
   if (typeof raw.notifyOnArm === 'boolean') next.notifyOnArm = raw.notifyOnArm;
   if (typeof raw.webhookEnabled === 'boolean') next.webhookEnabled = raw.webhookEnabled;
@@ -282,8 +362,14 @@ export function sanitizeSettings(raw = {}, base = DEFAULT_SETTINGS) {
   if (typeof raw.webhookTelegramChatId === 'string') {
     next.webhookTelegramChatId = raw.webhookTelegramChatId.replace(/[\r\n]+/g, '').trim().slice(0, 128);
   }
+  if (raw.webhookEvents && typeof raw.webhookEvents === 'object' && !Array.isArray(raw.webhookEvents)) {
+    next.webhookEvents = sanitizeWebhookEvents(raw.webhookEvents, next.webhookEvents);
+  }
   if (['auto', 'en', 'ru'].includes(raw.language)) next.language = raw.language;
   if (typeof raw.showInlineCheckbox === 'boolean') next.showInlineCheckbox = raw.showInlineCheckbox;
+  if (Array.isArray(raw.customPromptPresets)) {
+    next.customPromptPresets = sanitizeCustomPromptPresets(raw.customPromptPresets);
+  }
 
   if (raw.resetWidget === true || raw.widget === null) {
     next.widget = { ...DEFAULT_WIDGET_SETTINGS };
@@ -315,17 +401,48 @@ export function sanitizeSettings(raw = {}, base = DEFAULT_SETTINGS) {
 }
 
 function cloneSettings(s) {
-  return { ...s, widget: { ...s.widget } };
+  return {
+    ...s,
+    webhookEvents: sanitizeWebhookEvents(s.webhookEvents, DEFAULT_WEBHOOK_EVENTS),
+    customPromptPresets: Array.isArray(s.customPromptPresets)
+      ? s.customPromptPresets.map(p => ({ ...p }))
+      : [],
+    widget: { ...s.widget },
+  };
 }
 
 export function createSettingsStore(options = {}) {
   const filePath = options.filePath || join(getStateDir(options.env), 'settings.json');
+  const readFileSyncImpl = options.readFileSyncImpl || readFileSync;
+  const statSyncImpl = options.statSyncImpl || statSync;
+  const writeJsonImpl = options.writeJsonImpl || atomicWriteJsonSync;
+  const onError = options.onError || ((msg, err) => {
+    try { console.error(msg, err?.message || err); } catch {}
+  });
+
   let cache = null;
+  let cachedMtimeMs = -1;
+  let cachedSize = -1;
+  let cachedMissing = false;
 
   function read() {
     try {
-      const text = readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+      const st = statSyncImpl(filePath, { throwIfNoEntry: false });
+      if (!st || !st.isFile()) {
+        cachedMissing = true;
+        cachedMtimeMs = -1;
+        cachedSize = -1;
+        cache = cache || cloneSettings(DEFAULT_SETTINGS);
+        return cloneSettings(cache);
+      }
+      if (cache && !cachedMissing && st.mtimeMs === cachedMtimeMs && st.size === cachedSize) {
+        return cloneSettings(cache);
+      }
+      const text = readFileSyncImpl(filePath, 'utf8').replace(/^\uFEFF/, '');
       cache = sanitizeSettings(JSON.parse(text), DEFAULT_SETTINGS);
+      cachedMtimeMs = st.mtimeMs;
+      cachedSize = st.size;
+      cachedMissing = false;
       return cloneSettings(cache);
     } catch {
       cache = cache || cloneSettings(DEFAULT_SETTINGS);
@@ -337,12 +454,20 @@ export function createSettingsStore(options = {}) {
     const current = read();
     const next = sanitizeSettings(patch, current);
     try {
-      mkdirSync(dirname(filePath), { recursive: true });
-      const tmp = `${filePath}.${process.pid}.tmp`;
-      writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n', 'utf8');
-      renameSync(tmp, filePath);
+      writeJsonImpl(filePath, next);
       cache = next;
-    } catch {}
+      cachedMissing = false;
+      const st = statSyncImpl(filePath, { throwIfNoEntry: false });
+      if (st?.isFile()) {
+        cachedMtimeMs = st.mtimeMs;
+        cachedSize = st.size;
+      } else {
+        cachedMtimeMs = -1;
+        cachedSize = -1;
+      }
+    } catch (err) {
+      onError('[quota-auto-resume] failed to save settings:', err);
+    }
     return cloneSettings(next);
   }
 

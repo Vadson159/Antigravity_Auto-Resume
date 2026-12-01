@@ -5,6 +5,12 @@
   "version": "1.0.0",
   "description": "Adds an 'Auto resume task after quota refresh' checkbox to quota-limit messages, tracks 5-hour and weekly quota reset timers, and automatically resumes paused tasks.",
   "logo": "assets/logo.svg",
+  "author": {
+    "name": "Vadson159",
+    "url": "https://github.com/Vadson159"
+  },
+  "repository": "https://github.com/Vadson159/Antigravity_Auto-Resume",
+  "homepage": "https://github.com/Vadson159/Antigravity_Auto-Resume#readme",
   "suggestedPrompts": [
     "Show my 5-hour and weekly quota reset timers",
     "List conversations armed for auto-resume after quota refresh",

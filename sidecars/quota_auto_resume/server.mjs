@@ -7,10 +7,11 @@
 // 5. Loopback-only authenticated control server for CLI / /auto-resume agent control
 
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { atomicWriteJsonSync } from './fs_utils.mjs';
 import { createSettingsStore, getStateDir } from './settings.mjs';
 import { createQuotaTracker } from './quota_tracker.mjs';
 import { createConversationReader, resolveConversationDirectories } from './conversation_reader.mjs';
@@ -21,6 +22,7 @@ import { getConversationInfo, installAsyncHostRoutes, installEpipeGuard, sendRes
 import { dispatchNotification, sendDesktopNotification } from './notifier.mjs';
 import { createWakeLock } from './wake_lock.mjs';
 import { startLsWatchdog, startSelfReloadWatcher } from './watchdog.mjs';
+import { PLUGIN_VERSION } from './version.mjs';
 
 const SCHEDULER_TICK_MS = 5000;
 const MAX_CONTROL_BODY_BYTES = 64 * 1024;
@@ -80,6 +82,7 @@ export function createSidecarRuntime(options = {}) {
       defaultResumePrompt: settings.resumePrompt,
       defaultLoopMode: settings.defaultLoopMode || 'once',
       defaultMaxCycles: settings.defaultMaxCycles || 3,
+      customPromptPresets: settings.customPromptPresets || [],
       language: settings.language || 'auto',
       widget: settings.widget,
     };
@@ -125,6 +128,33 @@ export function createSidecarRuntime(options = {}) {
       await scheduler.unpauseTask(convId);
     } else if (action.type === 'resume_now') {
       await scheduler.resumeNow(convId);
+    } else if (action.type === 'snooze') {
+      const minutes = Number(action.minutes ?? 15);
+      if (scheduler.getState().tasks[convId]) {
+        scheduler.snoozeTask(convId, minutes);
+      } else {
+        await scheduler.arm(convId, {
+          modelName: action.modelName || activeModelByConv.get(convId) || '',
+          resumePrompt: action.resumePrompt,
+          delayMinutes: minutes,
+        });
+      }
+    } else if (action.type === 'schedule') {
+      const scheduleTime = String(action.scheduleTime || '').trim();
+      if (!scheduleTime) return;
+      if (scheduler.getState().tasks[convId]) {
+        scheduler.updateTask(convId, { scheduleTime });
+      } else {
+        await scheduler.arm(convId, {
+          modelName: action.modelName || activeModelByConv.get(convId) || '',
+          resumePrompt: action.resumePrompt,
+          scheduleTime,
+        });
+      }
+    } else if (action.type === 'clear_schedule') {
+      if (scheduler.getState().tasks[convId]) {
+        scheduler.updateTask(convId, { clearSchedule: true });
+      }
     }
   }
 
@@ -149,6 +179,7 @@ export function createSidecarRuntime(options = {}) {
         const overview = scheduler.getOverview(convId, activeModelByConv.get(convId) || '');
         return {
           uiVersion: UI_VERSION,
+          pluginVersion: PLUGIN_VERSION,
           cdpStatus: chatInjector?.status?.() ?? 'unknown',
           ...overview,
         };
@@ -165,6 +196,10 @@ export function createSidecarRuntime(options = {}) {
           loopMode: data.loopMode,
           maxCycles: data.maxCycles,
           priority: data.priority,
+          scheduledAtMs: data.scheduledAtMs,
+          scheduledAt: data.scheduledAt,
+          delayMinutes: data.delayMinutes,
+          scheduleTime: data.scheduleTime,
           lastUserInput: data.lastUserInput,
           workspacePaths: data.workspacePaths,
         });
@@ -194,6 +229,20 @@ export function createSidecarRuntime(options = {}) {
         return { ok: Boolean(tasks), armedTasks: tasks || [] };
       },
 
+      '/api/snooze-task': (data = {}) => {
+        const convId = resolveConvId(data);
+        const task = scheduler.snoozeTask(convId, data.minutes ?? 15);
+        void chatInjector?.tick?.();
+        return { ok: Boolean(task), task };
+      },
+
+      '/api/pause-task': (data = {}) => {
+        const convId = resolveConvId(data);
+        const task = scheduler.pauseTask(convId);
+        void chatInjector?.tick?.();
+        return { ok: Boolean(task), task };
+      },
+
       '/api/unpause-task': async (data = {}) => {
         const convId = resolveConvId(data);
         const task = await scheduler.unpauseTask(convId);
@@ -201,9 +250,49 @@ export function createSidecarRuntime(options = {}) {
         return { ok: Boolean(task), task };
       },
 
+      '/api/pause-all': () => {
+        const res = scheduler.pauseAllTasks();
+        void chatInjector?.tick?.();
+        return { ok: true, ...res };
+      },
+
+      '/api/unpause-all': async (data = {}) => {
+        const res = await scheduler.unpauseAllTasks({ includeGitGuard: Boolean(data?.includeGitGuard) });
+        void chatInjector?.tick?.();
+        return { ok: true, ...res };
+      },
+
+      '/api/clear-queue': () => {
+        const res = scheduler.clearQueue('queue_cleared');
+        void chatInjector?.tick?.();
+        return { ok: true, ...res };
+      },
+
       '/api/clear-history': () => {
         scheduler.clearHistory();
         return { ok: true };
+      },
+
+      '/api/history': (data = {}) => {
+        return {
+          ok: true,
+          ...scheduler.getHistory({
+            limit: data.limit,
+            conversationId: data.conversationId,
+            status: data.status,
+          }),
+        };
+      },
+
+      '/api/save-checkpoint': (data = {}) => {
+        const convId = resolveConvId(data);
+        const checkpoint = scheduler.saveCheckpoint(convId, {
+          done: data.done,
+          nextStep: data.nextStep,
+          files: data.files,
+        });
+        void chatInjector?.tick?.();
+        return { ok: true, checkpoint };
       },
 
       '/api/resume-now': async (data = {}) => {
@@ -343,7 +432,7 @@ export function createSidecarRuntime(options = {}) {
       server.once('error', rejectListen);
       server.listen(0, '127.0.0.1', () => {
         server.off('error', rejectListen);
-        resolveListen();
+        resolveListen(undefined);
       });
     });
 
@@ -353,11 +442,10 @@ export function createSidecarRuntime(options = {}) {
 
     const meta = { pid: process.pid, port, token, startedAtMs: Date.now() };
     try {
-      mkdirSync(dirname(controlFilePath), { recursive: true });
-      const tmp = `${controlFilePath}.${process.pid}.tmp`;
-      writeFileSync(tmp, JSON.stringify(meta, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
-      renameSync(tmp, controlFilePath);
-    } catch {}
+      atomicWriteJsonSync(controlFilePath, meta, { mode: 0o600 });
+    } catch (err) {
+      console.error('[quota-auto-resume] failed to write control.json:', err?.message || err);
+    }
 
     const close = async () => {
       try {
@@ -366,7 +454,7 @@ export function createSidecarRuntime(options = {}) {
           rmSync(controlFilePath, { force: true });
         }
       } catch {}
-      await new Promise(resolveClose => server.close(() => resolveClose()));
+      await new Promise(resolveClose => server.close(() => resolveClose(undefined)));
     };
 
     return { port, token, controlFilePath, close };
@@ -403,9 +491,9 @@ export function createSidecarRuntime(options = {}) {
     }
 
     // Warm quota snapshot and start wall-clock scheduler loop.
-    void quotaTracker.getSnapshot(false).then(() => scheduler.tick()).catch(() => {});
+    void quotaTracker.getSnapshot(false).then(() => scheduler.tick({ detectWakeJump: true })).catch(() => {});
     const schedTimer = setInterval(() => {
-      void scheduler.tick().catch(err => console.error('[quota-auto-resume] tick error:', err?.message || err));
+      void scheduler.tick({ detectWakeJump: true }).catch(err => console.error('[quota-auto-resume] tick error:', err?.message || err));
     }, SCHEDULER_TICK_MS);
     schedTimer.unref?.();
 
@@ -413,6 +501,7 @@ export function createSidecarRuntime(options = {}) {
       stop: async () => {
         stopped = true;
         clearInterval(schedTimer);
+        quotaTracker.flushHistory?.(true);
         wakeLock.dispose();
         if (controlServerPromise) await controlServerPromise.catch(() => {});
         await controlServer?.close?.();
@@ -428,6 +517,7 @@ export function createSidecarRuntime(options = {}) {
     conversationReader,
     scheduler,
     wakeLock,
+    handleUserAction,
     startPanel,
     startControlServer,
     startBackgroundServices,

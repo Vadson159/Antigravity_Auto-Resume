@@ -64,6 +64,65 @@ function parseTimestampMs(buf) {
   return sec > 0 ? Math.round(sec * 1000 + nanos / 1e6) : 0;
 }
 
+const UUID_ONLY_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const BINARY_CTRL_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/;
+
+function cleanExtractedText(raw) {
+  if (typeof raw !== 'string') return '';
+  if (BINARY_CTRL_RE.test(raw)) return '';
+  const cleaned = raw.replace(/\r\n/g, '\n').replace(/\s+/g, ' ').trim();
+  if (!cleaned || UUID_ONLY_RE.test(cleaned)) return '';
+  return cleaned.slice(0, 400);
+}
+
+/**
+ * Extracts user prompt text from a SQLite `steps.step_payload` protobuf blob (step_type = 14).
+ * Real Antigravity DB layout: top field 19 (user_input) -> field 2 (full text) or repeated field 3 -> field 1 (text chunks).
+ */
+export function extractUserInputFromStepPayload(payloadBuf) {
+  if (!payloadBuf) return '';
+  const buf = Buffer.isBuffer(payloadBuf) ? payloadBuf : Buffer.from(payloadBuf);
+  if (!buf.length) return '';
+
+  const top = parsePbMap(buf);
+
+  const uiBuf = top.get(19)?.[0];
+  if (Buffer.isBuffer(uiBuf)) {
+    const ui = parsePbMap(uiBuf);
+    const directBuf = ui.get(2)?.[0];
+    if (Buffer.isBuffer(directBuf)) {
+      const text = cleanExtractedText(directBuf.toString('utf8'));
+      if (text) return text;
+    }
+    const items = ui.get(3);
+    if (Array.isArray(items) && items.length > 0) {
+      const chunks = [];
+      for (const itemBuf of items) {
+        if (!Buffer.isBuffer(itemBuf)) continue;
+        const item = parsePbMap(itemBuf);
+        const chunkBuf = item.get(1)?.[0];
+        if (Buffer.isBuffer(chunkBuf)) {
+          const s = chunkBuf.toString('utf8');
+          if (!BINARY_CTRL_RE.test(s)) chunks.push(s);
+        }
+      }
+      const joined = cleanExtractedText(chunks.join(''));
+      if (joined) return joined;
+    }
+  }
+
+  // Fallback for direct user_input submessage payloads (e.g. minimal fixtures)
+  for (const fieldNo of [2, 1]) {
+    const candidate = top.get(fieldNo)?.[0];
+    if (Buffer.isBuffer(candidate)) {
+      const text = cleanExtractedText(candidate.toString('utf8'));
+      if (text) return text;
+    }
+  }
+
+  return '';
+}
+
 export function resolveConversationDirectories(dataDir = process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR) {
   if (dataDir) {
     const root = resolve(dataDir);
@@ -81,8 +140,20 @@ export function inspectConversationDb(dbPath, nowMs = Date.now()) {
   let db;
   try {
     db = new DatabaseSync(dbPath, { readOnly: true });
-    const latestUserRow = db.prepare('SELECT idx FROM steps WHERE step_type = 14 AND status != 11 ORDER BY idx DESC LIMIT 1').get();
+    let latestUserRow = null;
+    try {
+      latestUserRow = db.prepare(
+        'SELECT idx, step_payload, step_format FROM steps WHERE step_type = 14 AND status != 11 ORDER BY idx DESC LIMIT 1',
+      ).get();
+    } catch {
+      latestUserRow = db.prepare(
+        'SELECT idx FROM steps WHERE step_type = 14 AND status != 11 ORDER BY idx DESC LIMIT 1',
+      ).get();
+    }
     const latestUserStepIdx = latestUserRow?.idx ?? -1;
+    const lastUserInput = latestUserRow?.step_payload && (!latestUserRow.step_format || latestUserRow.step_format === 0)
+      ? extractUserInputFromStepPayload(latestUserRow.step_payload)
+      : '';
 
     const latestStepRow = db.prepare('SELECT idx, step_type, status, metadata FROM steps ORDER BY idx DESC LIMIT 1').get();
     const latestStepIdx = latestStepRow?.idx ?? -1;
@@ -151,6 +222,7 @@ export function inspectConversationDb(dbPath, nowMs = Date.now()) {
 
     return {
       modelDisplayName,
+      lastUserInput,
       latestUserStepIdx,
       latestStepIdx,
       latestStepAtMs,
@@ -173,6 +245,7 @@ export function createConversationReader(options = {}) {
   const hookEventsPath = join(stateDir, 'hook_events.json');
   const contextPath = join(stateDir, 'conversation_context.json');
   const cache = new Map(); // dbPath -> { key, value }
+  let hookCache = { mtimeMs: -1, size: -1, events: [] };
   let contextCache = { mtimeMs: -1, size: -1, map: {} };
 
   function findDbPath(conversationId) {
@@ -204,8 +277,20 @@ export function createConversationReader(options = {}) {
 
   function readHookEvents() {
     try {
-      const raw = JSON.parse(readFileSync(hookEventsPath, 'utf8'));
-      return Array.isArray(raw?.events) ? raw.events : [];
+      const st = statSync(hookEventsPath, { throwIfNoEntry: false });
+      if (!st?.isFile()) {
+        hookCache = { mtimeMs: -1, size: -1, events: [] };
+        return [];
+      }
+      if (st.mtimeMs !== hookCache.mtimeMs || st.size !== hookCache.size) {
+        const raw = JSON.parse(readFileSync(hookEventsPath, 'utf8'));
+        hookCache = {
+          mtimeMs: st.mtimeMs,
+          size: st.size,
+          events: Array.isArray(raw?.events) ? raw.events : [],
+        };
+      }
+      return hookCache.events;
     } catch {
       return [];
     }

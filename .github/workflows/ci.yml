@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
         node-version: ['22', '24']
 
     runs-on: ${{ matrix.os }}
@@ -23,6 +23,12 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node-version }}
+
+      - name: Syntax, manifest & bundle check
+        run: npm run check
+
+      - name: Zero-build JSDoc type check
+        run: npm run typecheck
 
       - name: Run unit & integration tests
         run: npm test
@@ -39,10 +45,13 @@ jobs:
               const required = [
                 'plugin.json',
                 'hooks.json',
+                'mcp_config.json',
                 'package.json',
                 'sidecars/quota_auto_resume/sidecar.json',
                 'skills/auto-resume/SKILL.md',
                 'scripts/quota-hook.mjs',
+                'scripts/pre-invocation-hook.mjs',
+                'scripts/mcp-server.mjs',
                 'scripts/auto-resume-cli.mjs',
                 'assets/logo.svg',
               ];
