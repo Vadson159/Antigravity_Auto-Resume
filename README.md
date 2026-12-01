@@ -1,69 +1,71 @@
 # Auto-Resume for Antigravity
 
-Плагин для **Google Antigravity**, который добавляет чекбокс **`Auto resume task after quota refresh`** прямо в сообщение чата о достижении лимита квоты (по аналогии с Claude Code), отслеживает **5-часовой** и **недельный** таймеры сброса квоты и автоматически возобновляет работу агента после её обновления.
+A zero-dependency plugin for **Google Antigravity** that adds an **`Auto resume task after quota refresh`** checkbox directly inside quota-limit chat messages (just like Claude Code), tracks **5-hour** and **weekly** quota reset timers, and automatically resumes paused agent tasks once quota refreshes.
+
+*Read in other languages: [Русский](README.ru.md)*
 
 <p align="center">
-  <img src="docs/preview-chat-widget.png" alt="Auto-Resume for Antigravity — Инлайн-виджет в сообщении о лимите квоты в чате" width="760" />
+  <img src="docs/preview-chat-widget.png" alt="Auto-Resume for Antigravity — Inline Chat Widget inside Quota-Limit Banner" width="760" />
   <br />
-  <sub><em>Инлайн-виджет <code>Auto resume task after quota refresh</code> прямо в карточке лимита квоты в чате: обратный отсчёт, чипы 5ч и недельной квоты, циклы <code>∞</code>, промпт с <code>{handoff}</code>, расписание и Snooze</em></sub>
+  <sub><em>Inline <code>Auto resume task after quota refresh</code> Shadow-DOM widget directly inside chat quota-limit messages: live countdown, 5h &amp; weekly chips, <code>∞</code> loops, <code>{handoff}</code> prompt presets, schedule &amp; Snooze</em></sub>
 </p>
 
 <p align="center">
-  <img src="docs/preview-sidebar-monitor.png" alt="Auto-Resume for Antigravity — Боковая панель мониторинга квот и очереди" width="560" />
+  <img src="docs/preview-sidebar-monitor.png" alt="Auto-Resume for Antigravity — Sidebar Monitor with Sparklines &amp; Queue" width="560" />
   <br />
-  <sub><em>Боковая панель <strong>Auto-Resume</strong>: 5ч и недельные таймеры со sparkline-графиками и Burn Rate ETA, приоритетная очередь (<code>1 by 1</code>), Wake Lock и история запусков</em></sub>
+  <sub><em><strong>Auto-Resume</strong> AUX_PANE sidebar: 5h &amp; Weekly timers with 24h sparklines and Burn Rate ETA, priority queue (<code>1 by 1</code>), Wake Lock, and resume history</em></sub>
 </p>
 
 <p align="center">
-  <img src="docs/preview-widget-studio.png" alt="Auto-Resume for Antigravity — Конструктор виджета чата (Widget Studio)" width="620" />
+  <img src="docs/preview-widget-studio.png" alt="Auto-Resume for Antigravity — Custom Chat Window Widget Studio" width="620" />
   <br />
-  <sub><em>Студия настройки инлайн-виджета (<strong>Custom Chat Window</strong>) с живым превью, пресетами (Default, OLED, Minimal, Glass), цветами и экспортом JSON</em></sub>
+  <sub><em><strong>Custom Chat Window</strong> Widget Studio with interactive Live Preview, presets (Default, OLED, Minimal, Glass), colors, sliders, and JSON export/import</em></sub>
 </p>
 
 ---
 
-## Возможности / Features
+## Features
 
-- **Чекбокс прямо в сообщении о лимите квоты в чате**:
-  Встраивает аккуратный Shadow-DOM виджет **`Auto resume task after quota refresh`** непосредственно в карточку ошибки лимита квоты (с резервным размещением над полем ввода, если вёрстка баннера изменилась). Не конфликтует с `agy-capsule` и подстраивается под светлую и тёмную темы Antigravity.
-- **Отслеживание 5-часового и недельного лимитов (5h & Weekly)**:
-  Читает актуальные бакеты квот (`5h` и `weekly`) по группам моделей (`Gemini`, `Claude`, `Argon`, `Carbon` и др.) через локальный Antigravity Language Server (`RetrieveUserQuotaSummary`) с резервным чтением из renderer-контекста и парсингом времени сброса из текста самой ошибки.
-  - **Приоритет недельного лимита**: если исчерпана недельная квота (`0%`), плагин корректно ждёт именно недельный сброс, даже если 5-часовое окно сбросилось раньше.
-  - **Верификация обновления**: перед отправкой сообщения плагин выжидает настраиваемый буфер (по умолчанию `15 сек`) и перепроверяет, что квота на сервере действительно стала `> 0%`.
-- **Безопасное автоматическое возобновление**:
-  - Использует официальный интерфейс сайдкаров Antigravity `agentapi send-message <conversationId> <prompt>` — работает даже для фоновых вкладок.
-  - **Защита от сна и перезапуска**: очередь хранится на диске (`~/.gemini/config/quota-auto-resume/state.json`), а планировщик сверяется с реальными часами каждые 5 секунд — пробуждение ноутбука после 5-часового сна мгновенно запускает проверку и возобновление.
-  - **Защита от дублей**: если вы вручную переключились на другую модель, купили кредиты или сами продолжили чат до сброса квоты, плагин обнаружит новые шаги в локальной БД / статус `RUN_STATE_RUNNING` и автоматически снимет задачу с ожидания.
-- **Умная очередь, расписание, Snooze и контроль циклов**:
-  - **Приоритеты (↑/↓) и последовательный запуск («по одному»)**: можно задать порядок задач в очереди и включить режим `1 by 1` с ожиданием `RUN_STATE_IDLE` предыдущего чата и/или настраиваемой паузой `N` секунд.
-  - **Отложенный запуск по времени / Snooze + массовые действия**: запуск в заданное локальное время (`HH:MM`) или через `+N` мин, кнопки Snooze (`+15м` / `+1ч`), выбор времени и сброс таймера прямо в **инлайн-виджете чата** (вкладка `Resume`) и в сайдбаре, а также «Пауза всех» / «Очистить очередь» в шапке очереди.
-  - **Режим «До завершения» (`1×` / `∞` с авто-завершением)**: повторяет циклы до заданного лимита и автоматически закрывает цикл как `completed` с Toast/Webhook-уведомлением «Задача готова», когда агент чисто завершает работу (`NO_TOOL_CALL` + `fullyIdle`).
-  - **Graceful Checkpoint (`PreInvocation`-хук) → `{handoff}`**: когда квота активной группы падает ниже порога (по умолчанию `≤ 5%` или Burn Rate ETA `≤ 3 мин`), тихо подсказывает агенту завершить текущую атомарную правку и вызвать MCP-тул `save_checkpoint({ conversationId, done, nextStep, files })`, после чего переменная `{handoff}` автоматически подставляется в промпт возобновления.
-  - **Надёжность при сне и краше**: автоматическое восстановление задач, прерванных в статусе `resuming`, и wake-from-sleep grace period при скачке системного времени (`> 60с`), чтобы сеть и Language Server успели восстановиться.
-  - **Раздельные правила для 5h и Weekly**: опция «авто-ставить только при 5-часовом лимите, но не при недельном».
-  - **Окно тишины (Quiet Hours)** и **Git / Branch Guard**: не запускать возобновление в запрещённые часы, а также автоматически ставить задачу на паузу с предупреждением, если за время ожидания сменилась git-ветка или появились новые коммиты.
-- **Персистентная история расхода (Sparkline), Burn Rate и Battery-aware Wake Lock**:
-  - Сохраняет лёгкий ring-buffer замеров до 72 часов (`quota_history.json`) для мгновенного Burn Rate после рестарта, компактного SVG-графика (sparkline) в карточке группы и аналитики расхода за 24ч.
-  - Опциональная защита от сна ОС (`SetThreadExecutionState` / `caffeinate` / `systemd-inhibit`) с режимом **«Только от сети (AC)»** и автоматическим снятием блокировки при отключении зарядки.
-- **Уведомления и внешние каналы**:
-  - Нативные Windows Toast уведомления (WinRT `ToastNotificationManager`), macOS `osascript`, Linux `notify-send`.
-  - Webhook-уведомления (**Telegram / Discord / Slack / ntfy / Generic JSON**) с **автоматическим ретраем** (exponential backoff + `Retry-After`), **фильтрацией событий** по типам (`resumed`, `completed`, `failed`, `low_quota`, `git_guard_paused`, `armed`) и кнопкой **Тест уведомления** в настройках.
-- **Боковая панель (`Auto-Resume` AUX_PANE) и виджет в чате**:
-  - Редактирование задач прямо в очереди (промпт с **живым предпросмотром раскрытого промпта**, `quotaGroup`, режим цикла, расписание), **свои пресеты промптов**, переменные `{lastTask}` (с чтением напрямую из SQLite `step_type = 14`), `{handoff}`, `{pauseDuration}`, `{branch}`, `{remainingCycles}`, статистика в History, экспорт/импорт темы виджета JSON.
-  - Оптимизированный опрос: сайдбар тикает таймеры локально раз в `1с`, синхронизируясь с бэкендом раз в `4с`; `settings.json` и `hook_events.json` кэшируются по `mtimeMs`/`size`.
-  - Виджет в чате работает на `MutationObserver` с debounce (без лишних полных сканов DOM/Fiber каждый тик).
-- **Встроенный zero-dep MCP-сервер (`mcp_config.json`), хуки `Stop` + `PreInvocation`, skill (`/auto-resume`) и CLI**:
-  - 10 тулов с MCP Tool Annotations (`get_quota_status`, `list_queue`, `get_history`, `get_settings`, `update_settings`, `arm_conversation`, `disarm_conversation`, `update_task`, `resume_now`, `save_checkpoint`) и 3 MCP Resources (`auto-resume://status`, `auto-resume://queue`, `auto-resume://history`) поверх аутентифицированного loopback API (`control.json`).
+- **Inline Checkbox Directly Inside Quota-Limit Chat Messages**:
+  Injects a theme-aware Shadow-DOM **`Auto resume task after quota refresh`** card directly inside the chat quota-limit banner (with an automatic composer fallback if the banner layout changes). Compatible with `agy-capsule` and adapts to Antigravity's dark and light themes.
+- **5-Hour & Weekly Quota Tracking (`5h` & `Weekly`)**:
+  Reads live quota buckets (`5h` and `weekly`) per model group (`Gemini`, `Claude`, `Argon`, `Carbon`, etc.) via the local Antigravity Language Server (`RetrieveUserQuotaSummary`), with renderer fallback and reset-time parsing directly from error text.
+  - **Weekly-Limit Priority**: when the weekly bucket is exhausted (`0%`), the plugin waits for the weekly reset even if the 5-hour window resets earlier.
+  - **Post-Reset Verification**: waits a configurable buffer (default `15s`) and re-verifies that the server quota actually flipped to `> 0%` before sending the resume message.
+- **Safe Automatic Resume**:
+  - Uses Antigravity's official sidecar interface (`agentapi send-message <conversationId> <prompt>`), working seamlessly even for background tabs.
+  - **Sleep & Restart Resilience**: persists the queue on disk (`~/.gemini/config/quota-auto-resume/state.json`) and checks wall-clock time every 5 seconds — waking a laptop after a 5-hour sleep immediately triggers verification and resume.
+  - **Duplicate Guard**: if you manually switch models, add credits, or continue the chat yourself before the reset, the plugin detects new conversation steps in SQLite / `RUN_STATE_RUNNING` and cancels the pending auto-resume.
+- **Smart Queue, Scheduling, Snooze & Loop Control**:
+  - **Priorities (`↑`/`↓`) & Sequential Mode (`1 by 1`)**: reorder queued tasks and optionally launch them strictly one-by-one, waiting for `RUN_STATE_IDLE` of the previous chat and/or a configurable `N`-second stagger delay.
+  - **Scheduled Launch / Snooze + Bulk Actions**: schedule a local run time (`HH:MM`) or `+N` minutes, quick Snooze buttons (`+15m` / `+1h`), and clear timer controls directly in both the **inline chat widget** (`Resume` tab) and the sidebar, plus `Pause all` / `Clear queue` bulk actions.
+  - **Until-Done Loops (`1×` / `∞` with Auto-Completion)**: repeats resume cycles up to a configurable limit and automatically marks the task `completed` with a Toast/Webhook notification once the agent finishes cleanly (`NO_TOOL_CALL` + `fullyIdle`).
+  - **Graceful Checkpoint (`PreInvocation` Hook) → `{handoff}`**: when the active group's quota drops below the threshold (default `≤ 5%` or Burn Rate ETA `≤ 3 min`), quietly prompts the agent to finish its current atomic edit and call the `save_checkpoint({ conversationId, done, nextStep, files })` MCP tool; `{handoff}` then automatically expands in the resume prompt.
+  - **Crash & Wake-from-Sleep Recovery**: automatically recovers tasks interrupted mid-`resuming` and applies a wake-from-sleep grace period after system clock jumps (`> 60s`) so the network and Language Server can settle.
+  - **Separate 5h / Weekly Rules**: optionally auto-arm only on 5-hour limits while skipping weekly limits.
+  - **Quiet Hours & Git / Branch Guard**: defer automatic resumes during blocked local hours, and automatically pause a task with a warning if the git branch changed or new commits appeared while waiting.
+- **Persistent 72h Usage History (Sparklines), Burn Rate & Battery-Aware Wake Lock**:
+  - Stores a lightweight 72-hour ring buffer (`quota_history.json`) for instant Burn Rate ETA after restarts, compact SVG sparklines per model group, and 24-hour consumption stats.
+  - Optional OS sleep prevention (`SetThreadExecutionState` / `caffeinate` / `systemd-inhibit`) with an **"Only on AC power"** mode that releases the wake lock automatically on laptop battery.
+- **Desktop Notifications & External Webhooks**:
+  - Native Windows WinRT Toast notifications (`ToastNotificationManager`), macOS `osascript`, and Linux `notify-send`.
+  - Webhook alerts (**Telegram / Discord / Slack / ntfy / Generic JSON**) with **automatic retries** (exponential backoff + `Retry-After`), **per-event filtering** (`resumed`, `completed`, `failed`, `low_quota`, `git_guard_paused`, `armed`), and a **Test notification** button in settings.
+- **AUX_PANE Sidebar (`Auto-Resume`) & Inline Widget Studio**:
+  - Inline queue task editor (resume prompt with **live expanded preview**, `quotaGroup`, loop mode, schedule), **custom prompt presets**, template variables `{lastTask}` (read directly from SQLite `step_type = 14`), `{handoff}`, `{pauseDuration}`, `{branch}`, `{remainingCycles}`, History stats, and Widget Studio with live preview and JSON theme export/import.
+  - Low-overhead polling: sidebar ticks countdowns locally every `1s` while syncing with the backend every `4s`; `settings.json` and `hook_events.json` are cached by `mtimeMs`/`size`.
+  - Inline chat widget runs on a debounced `MutationObserver` (no full DOM/Fiber scans on every tick).
+- **Built-in Zero-Dep MCP Server (`mcp_config.json`), `Stop` + `PreInvocation` Hooks, `/auto-resume` Skill & CLI**:
+  - 10 MCP tools with Tool Annotations (`get_quota_status`, `list_queue`, `get_history`, `get_settings`, `update_settings`, `arm_conversation`, `disarm_conversation`, `update_task`, `resume_now`, `save_checkpoint`) and 3 MCP resources (`auto-resume://status`, `auto-resume://queue`, `auto-resume://history`) over an authenticated loopback API (`control.json`).
 
 ---
 
-## Установка / Installation
+## Installation
 
-Требования: **Node.js >= 22.5** (для встроенных `node:sqlite`, `WebSocket`, `fetch`; внешние npm-зависимости не требуются).
+Requirements: **Node.js >= 22.5** (for built-in `node:sqlite`, `WebSocket`, and `fetch`; zero external npm dependencies).
 
 ### Windows
 
-Запустите скрипт из папки репозитория:
+Run the installer script from the repository folder:
 
 ```bat
 install.bat
@@ -75,76 +77,76 @@ install.bat
 sh install.sh
 ```
 
-Плагин копируется в `~/.gemini/config/plugins/quota-auto-resume`. Ваши настройки и очередь хранятся отдельно в `~/.gemini/config/quota-auto-resume/` и сохраняются при обновлениях.
+The plugin is installed to `~/.gemini/config/plugins/quota-auto-resume`. Your settings and queue state are stored separately in `~/.gemini/config/quota-auto-resume/` and are preserved across updates.
 
-### Активация в Antigravity
+### Activation in Antigravity
 
-1. Откройте **Customizations → Installed** в Antigravity и убедитесь, что плагин **Auto-Resume** включён.
-2. Включите сайдкар / расширение **Auto-Resume** в боковой панели (**Extensions**).
-3. **Для отображения чекбокса прямо внутри сообщения в чате** (как в `agy-capsule`) Antigravity должен быть запущен с локальным отладочным портом:
+1. Open **Customizations → Installed** in Antigravity and make sure **Auto-Resume** is enabled.
+2. Enable the **Auto-Resume** sidecar / extension in the **Extensions** sidebar.
+3. **To display the checkbox directly inside chat quota-limit messages** (just like `agy-capsule`), launch Antigravity with local remote debugging enabled:
    ```text
    --remote-debugging-port=0 --remote-debugging-address=127.0.0.1
    ```
-   > Если вы уже используете `agy-capsule` с нижней капсулой, этот флаг у вас уже включён — ничего дополнительно настраивать не нужно!
-   > Если флаг не включён, плагин всё равно полностью работает через боковую панель **Auto-Resume** и `Stop`-хук.
+   > If you already use `agy-capsule`, this flag is already enabled — no extra configuration is needed.
+   > Without this flag, the plugin still works fully through the **Auto-Resume** sidebar panel and the `Stop` hook.
 
 ---
 
-## Архитектура
+## Architecture
 
 ```text
 quota-auto-resume/
-├── plugin.json                     # Манифест плагина Antigravity
-├── hooks.json                      # Stop и PreInvocation хуки
-├── mcp_config.json                 # Конфигурация встроенного zero-dep MCP-сервера
+├── plugin.json                     # Antigravity plugin manifest
+├── hooks.json                      # Stop and PreInvocation hooks
+├── mcp_config.json                 # Built-in zero-dep MCP server configuration
 ├── scripts/
-│   ├── quota-hook.mjs              # Обработчик Stop-хука (квота + авто-завершение ∞)
-│   ├── pre-invocation-hook.mjs     # Обработчик PreInvocation-хука (Graceful Checkpoint → save_checkpoint)
-│   ├── mcp-server.mjs              # Zero-dependency stdio MCP-сервер (10 tools + 3 resources)
-│   ├── auto-resume-cli.mjs         # CLI для управления живым сайдкаром (/auto-resume)
-│   └── check.mjs                   # Zero-dep проверка синтаксиса, манифестов, версий и бандлов
-├── jsconfig.json                   # Конфигурация zero-build проверки JSDoc-типов (`tsc --noEmit`)
-├── skills/auto-resume/SKILL.md     # Команда /auto-resume
-├── assets/logo.svg                 # Иконка плагина
+│   ├── quota-hook.mjs              # Stop hook handler (quota limits + ∞ auto-completion)
+│   ├── pre-invocation-hook.mjs     # PreInvocation hook handler (Graceful Checkpoint → save_checkpoint)
+│   ├── mcp-server.mjs              # Zero-dependency stdio MCP server (10 tools + 3 resources)
+│   ├── auto-resume-cli.mjs         # CLI for controlling the running sidecar (/auto-resume)
+│   └── check.mjs                   # Zero-dep syntax, manifest, version-sync & bundle checker
+├── jsconfig.json                   # Zero-build JSDoc type-checking config (`tsc --noEmit`)
+├── skills/auto-resume/SKILL.md     # /auto-resume skill definition
+├── assets/logo.svg                 # Plugin icon
 ├── .github/workflows/ci.yml        # GitHub Actions CI (Linux/Windows/macOS: check + typecheck + test)
 └── sidecars/quota_auto_resume/
-    ├── sidecar.json                # Описание сайдкара и AUX_PANE панели
-    ├── server.mjs                  # Точка входа: планировщик, API панели, control-сервер, CDP
-    ├── version.mjs                 # Единый источник версии из plugin.json
-    ├── fs_utils.mjs                # Атомарная запись JSON с ретраями renameSync на Windows
-    ├── quota_errors.mjs            # Классификатор ошибок квоты и парсер времени сброса
-    ├── quota_tracker.mjs           # Трекер 5h & weekly квот, Burn Rate и 72ч история/sparkline
-    ├── conversation_reader.mjs     # Read-only чтение SQLite/protobuf диалогов (+ {lastTask})
-    ├── prompt_expander.mjs         # Раскрытие шаблонов промптов (+ {handoff}) для Node и UI
-    ├── queue_policy.mjs            # Quiet Hours, расписание, приоритеты, sequential gate
-    ├── state_store.mjs             # Персистентное хранилище задач (с recovery) и handoff-чекпоинтов
-    ├── resume_scheduler.mjs        # Конечный автомат, циклы, wake-from-sleep grace period
-    ├── git_guard.mjs               # Git / Branch Guard для workspacePaths
-    ├── wake_lock.mjs               # Battery-aware защита от сна ОС (Win32 / macOS / Linux)
-    ├── widget_shared.mjs           # Общая логика виджета, таймеров и пресетов промптов
-    ├── chat_injector.mjs           # Фасад CDP-инжектора
+    ├── sidecar.json                # Sidecar & AUX_PANE panel definition
+    ├── server.mjs                  # Entry point: scheduler, panel API, control server, CDP
+    ├── version.mjs                 # Single source of truth for version from plugin.json
+    ├── fs_utils.mjs                # Atomic JSON writes with Windows renameSync retries
+    ├── quota_errors.mjs            # Quota error classifier and reset-time parser
+    ├── quota_tracker.mjs           # 5h & weekly quota tracker, Burn Rate & 72h sparkline history
+    ├── conversation_reader.mjs     # Read-only SQLite/protobuf conversation reader (+ {lastTask})
+    ├── prompt_expander.mjs         # Prompt template expander (+ {handoff}) shared by Node & UI
+    ├── queue_policy.mjs            # Quiet Hours, scheduling, priorities, sequential gate
+    ├── state_store.mjs             # Persistent task store (with crash recovery) & handoff checkpoints
+    ├── resume_scheduler.mjs        # State machine, loop cycles, wake-from-sleep grace period
+    ├── git_guard.mjs               # Git / Branch Guard for workspacePaths
+    ├── wake_lock.mjs               # Battery-aware OS wake lock (Win32 / macOS / Linux)
+    ├── widget_shared.mjs           # Shared widget helpers, timers, and prompt presets
+    ├── chat_injector.mjs           # CDP injector facade
     ├── cdp/
-    │   ├── client.mjs              # CDP discovery, WebSocket-клиент и цикл синхронизации
-    │   ├── dom_scanner.mjs         # DOM / React Fiber сканер и классификатор баннеров квоты
-    │   ├── widget_assets.mjs       # Shadow DOM CSS, EN/RU локализация и шаблон карточки
-    │   └── widget_runtime.mjs      # Shadow DOM виджет на MutationObserver (Snooze/Schedule/Style)
-    ├── sidebar_ui.mjs              # Сборщик HTML панели без сборщиков и зависимостей
+    │   ├── client.mjs              # CDP discovery, WebSocket client, and sync loop
+    │   ├── dom_scanner.mjs         # DOM / React Fiber scanner and quota-banner classifier
+    │   ├── widget_assets.mjs       # Shadow DOM CSS, EN/RU localization, and card template
+    │   └── widget_runtime.mjs      # MutationObserver-driven Shadow DOM widget (Snooze/Schedule/Style)
+    ├── sidebar_ui.mjs              # Zero-bundler sidebar HTML assembler
     ├── ui/
-    │   ├── sidebar.html            # Шаблон боковой панели
-    │   ├── sidebar.css             # Стили панели, sparkline, превью промпта и конструктора
-    │   ├── sidebar_core.js         # Общее состояние, i18n, API, sparkline и 1с тикер
-    │   ├── widget_studio.js        # Live preview и студия кастомизации инлайн-виджета
-    │   ├── sidebar.js              # Монитор, редактор задач (с live-превью) и настройки
-    │   └── i18n.mjs                # Словари локализации EN / RU
-    ├── host_bridge.mjs             # Асинхронный клиент agentapi и ConversationService
-    ├── settings.mjs                # Персистентные настройки (включая webhookEvents) с mtime-кэшем
-    ├── notifier.mjs                # Нативные Windows Toast и Webhook-уведомления с ретраями и фильтрацией
-    └── watchdog.mjs                # Watchdog Language Server и рекурсивный self-reload
+    │   ├── sidebar.html            # Sidebar panel HTML template
+    │   ├── sidebar.css             # Panel styles, sparklines, prompt preview & studio controls
+    │   ├── sidebar_core.js         # Core state, i18n, API transport, sparklines & 1s ticker
+    │   ├── widget_studio.js        # Interactive Live Preview & inline widget customizer
+    │   ├── sidebar.js              # Monitor view, task editor (with live preview) & settings
+    │   └── i18n.mjs                # EN / RU localization dictionaries
+    ├── host_bridge.mjs             # Async agentapi & ConversationService client
+    ├── settings.mjs                # Persistent settings (including webhookEvents) with mtime cache
+    ├── notifier.mjs                # Native Windows Toast & retrying Webhook notifier with event filter
+    └── watchdog.mjs                # Language Server watchdog & recursive self-reload
 ```
 
 ---
 
-## Тестирование и валидация
+## Testing & Validation
 
 ```bash
 npm run check
@@ -153,14 +155,14 @@ npm test
 agy plugin validate --strict .
 ```
 
-## Лицензия / License
+## License
 
 [MIT](LICENSE)
 
 ---
 
 <p align="center">
-  Если проект <strong>Auto-Resume for Antigravity</strong> оказался полезен, вы можете поддержать разработку:<br /><br />
+  If you enjoy using <strong>Auto-Resume for Antigravity</strong>, consider supporting the project:<br /><br />
   <a href="https://ko-fi.com/vadson"><img src="https://storage.ko-fi.com/cdn/brandasset/v2/support_me_on_kofi_blue.png" alt="Support me on Ko-fi" height="54" /></a>
   &nbsp;&nbsp;
   <a href="https://buymeacoffee.com/vadson"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" height="54" /></a>
