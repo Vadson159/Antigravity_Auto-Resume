@@ -7,6 +7,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildChatRuntimeBundle } from '../sidecars/quota_auto_resume/chat_injector.mjs';
+import { createMcpAppHtml } from '../sidecars/quota_auto_resume/mcp_app_ui.mjs';
 import { createSidebarHtml } from '../sidecars/quota_auto_resume/sidebar_ui.mjs';
 import { PLUGIN_VERSION } from '../sidecars/quota_auto_resume/version.mjs';
 import { SERVER_INFO } from './mcp-server.mjs';
@@ -115,7 +116,20 @@ try {
   fail(`Syntax error in assembled CDP runtime bundle: ${err?.message || err}`);
 }
 
+const mcpAppHtml = createMcpAppHtml();
+const mcpAppBytes = Buffer.byteLength(mcpAppHtml, 'utf8');
+if (!mcpAppHtml || mcpAppBytes >= 10 * 1024 * 1024) {
+  fail(`Invalid MCP App HTML size: ${mcpAppBytes} bytes`);
+}
+const mcpScriptMatch = mcpAppHtml.match(/<script>([\s\S]*?)<\/script>\s*<\/body>/);
+if (!mcpScriptMatch) fail('Assembled MCP App HTML is missing inline <script> block');
+try {
+  new Function(mcpScriptMatch[1]);
+} catch (err) {
+  fail(`Syntax error in assembled MCP App script: ${err?.message || err}`);
+}
+
 console.log(
   `[check] OK: ${mjsFiles.length} ESM modules, ${browserJsFiles.length} browser scripts, ` +
-    `${manifestPaths.length} manifests, sidebar + CDP bundles verified (version ${pluginVer}).`,
+    `${manifestPaths.length} manifests, sidebar + MCP App + CDP bundles verified (version ${pluginVer}).`,
 );

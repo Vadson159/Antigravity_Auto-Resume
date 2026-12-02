@@ -18,10 +18,18 @@ function stripControlChars(value) {
   return String(value || '').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '').trim();
 }
 
-export function sendDesktopNotification(title, body, { platform = process.platform, execFileImpl = execFile } = {}) {
+export function sendDesktopNotification(
+  title,
+  body,
+  { platform = process.platform, execFileImpl = execFile, env = process.env } = {},
+) {
   const safeTitle = stripControlChars(title).slice(0, 120);
   const safeBody = stripControlChars(body).slice(0, 300);
   if (!safeTitle || !safeBody) return Promise.resolve(false);
+  if (env?.QAR_DISABLE_DESKTOP_NOTIFICATIONS === '1') return Promise.resolve(false);
+  if (execFileImpl === execFile && (env?.NODE_TEST_CONTEXT || process.env?.NODE_TEST_CONTEXT)) {
+    return Promise.resolve(false);
+  }
 
   return new Promise(resolve => {
     if (platform === 'win32') {
@@ -32,7 +40,7 @@ export function sendDesktopNotification(title, body, { platform = process.platfo
           encoding: 'utf8',
           windowsHide: true,
           timeout: 8000,
-          env: { ...process.env, QAR_NOTIFY_TITLE: safeTitle, QAR_NOTIFY_BODY: safeBody },
+          env: { ...env, QAR_NOTIFY_TITLE: safeTitle, QAR_NOTIFY_BODY: safeBody },
         },
         err => resolve(!err),
       );

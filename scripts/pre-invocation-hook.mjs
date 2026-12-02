@@ -7,13 +7,17 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { atomicWriteJsonSync } from '../sidecars/quota_auto_resume/fs_utils.mjs';
+import {
+  getConversationContextDir,
+  readCheckpointStateEntry,
+  safeStateKey,
+  writeCheckpointStateEntry,
+} from '../sidecars/quota_auto_resume/hook_store.mjs';
 import { matchQuotaGroup } from '../sidecars/quota_auto_resume/quota_tracker.mjs';
 import { createSettingsStore, getStateDir } from '../sidecars/quota_auto_resume/settings.mjs';
 
 const SNAPSHOT_MAX_AGE_MS = 10 * 60 * 1000;
 const DEFAULT_COOLDOWN_MS = 120_000;
-const MAX_CHECKPOINT_ENTRIES = 64;
 
 function readStdin() {
   return new Promise(resolvePromise => {
@@ -183,13 +187,20 @@ async function main() {
   const settings = createSettingsStore({ env: process.env }).read();
   const snapshot = readJsonSafe(join(dir, 'quota_snapshot.json'));
   const convId = String(payload?.conversationId || '').trim();
-  const contexts = convId ? readJsonSafe(join(dir, 'conversation_context.json')) : null;
+  let context = null;
+  if (convId) {
+    const perConvCtx = readJsonSafe(join(getConversationContextDir(dir), `${safeStateKey(convId)}.json`));
+    if (perConvCtx && typeof perConvCtx === 'object') {
+      context = perConvCtx;
+    } else {
+      const legacyContexts = readJsonSafe(join(dir, 'conversation_context.json'));
+      context = legacyContexts?.conversations?.[convId] || null;
+    }
+  }
   const state = convId ? readJsonSafe(join(dir, 'state.json')) : null;
-  const checkpointFile = join(dir, 'checkpoint_state.json');
-  const checkpointData = readJsonSafe(checkpointFile);
-  const checkpointState = checkpointData?.entries && typeof checkpointData.entries === 'object'
-    ? checkpointData.entries
-    : {};
+  const stateKey = convId || '_global';
+  const prevCheckpointEntry = readCheckpointStateEntry(dir, stateKey);
+  const checkpointState = prevCheckpointEntry ? { [stateKey]: prevCheckpointEntry } : {};
 
   const cooldownEnv = Number(process.env.QUOTA_AUTO_RESUME_CHECKPOINT_COOLDOWN_MS);
   const cooldownMs = Number.isFinite(cooldownEnv) && cooldownEnv >= 0 ? cooldownEnv : DEFAULT_COOLDOWN_MS;
@@ -197,7 +208,7 @@ async function main() {
   const result = evaluateGracefulCheckpoint(payload, {
     settings,
     snapshot,
-    context: convId ? (contexts?.conversations?.[convId] || null) : null,
+    context,
     task: convId ? (state?.tasks?.[convId] || null) : null,
     checkpointState,
     nowMs: Date.now(),
@@ -206,11 +217,7 @@ async function main() {
 
   if (result.triggered && result.systemMessage) {
     try {
-      checkpointState[result.stateKey] = result.nextStateEntry;
-      const entries = Object.entries(checkpointState)
-        .sort((a, b) => (b[1]?.sentAtMs || 0) - (a[1]?.sentAtMs || 0))
-        .slice(0, MAX_CHECKPOINT_ENTRIES);
-      atomicWriteJsonSync(checkpointFile, { updatedAtMs: Date.now(), entries: Object.fromEntries(entries) });
+      writeCheckpointStateEntry(dir, result.stateKey || stateKey, result.nextStateEntry);
     } catch {
       // Never break PreInvocation hook on state write failure.
     }

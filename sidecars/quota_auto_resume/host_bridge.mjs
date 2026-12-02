@@ -58,6 +58,59 @@ export async function callConversationService(method, payload, { env = process.e
   }
 }
 
+export async function listConversations({
+  pageSize = 30,
+  pageToken = '',
+  projectId = '',
+  includeArchived = false,
+  parentConversationId = undefined,
+  env = process.env,
+  fetchImpl = loopbackFetch,
+} = {}) {
+  const clampedSize = Math.max(1, Math.min(100, Math.round(Number(pageSize) || 30)));
+  /** @type {Record<string, any>} */
+  const body = {
+    pageSize: clampedSize,
+    includeArchived: Boolean(includeArchived),
+  };
+  if (typeof pageToken === 'string' && pageToken.trim()) body.pageToken = pageToken.trim();
+  if (typeof projectId === 'string' && projectId.trim()) body.projectId = projectId.trim();
+  if (typeof parentConversationId === 'string') body.parentConversationId = parentConversationId;
+
+  const res = await callConversationService('ListConversations', body, { env, fetchImpl });
+  if (!res || typeof res !== 'object' || !Array.isArray(res.conversations)) {
+    return { ok: false, source: 'unavailable', conversations: [], nextPageToken: '' };
+  }
+
+  const conversations = [];
+  for (const raw of res.conversations) {
+    const c = raw?.conversation || raw;
+    const conversationId = String(c?.id || c?.conversationId || '').trim();
+    if (!isConversationId(conversationId)) continue;
+    const updateTime = String(c?.state?.updateTime || c?.metadata?.createTime || '').trim();
+    const parsedTime = updateTime ? Date.parse(updateTime) : NaN;
+    conversations.push({
+      conversationId,
+      projectId: String(c?.metadata?.projectId || c?.projectId || '').trim(),
+      title: String(c?.annotations?.title || c?.state?.summary || '').trim(),
+      summary: String(c?.state?.summary || '').trim(),
+      runState: String(c?.state?.runState || '').trim(),
+      updateTime,
+      updateTimeMs: Number.isFinite(parsedTime) ? parsedTime : 0,
+      pinned: Boolean(c?.annotations?.pinned),
+      starred: Boolean(c?.annotations?.starred),
+      archived: Boolean(c?.annotations?.archived),
+    });
+  }
+
+  return {
+    ok: true,
+    source: 'conversation_service',
+    conversations,
+    nextPageToken: typeof res.nextPageToken === 'string' ? res.nextPageToken : '',
+  };
+}
+
 export async function getConversationInfo(conversationId, options = {}) {
   if (!isConversationId(conversationId)) return null;
   const conv = await callConversationService('GetConversation', { conversationId }, options);

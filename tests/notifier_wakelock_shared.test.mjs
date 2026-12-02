@@ -64,6 +64,20 @@ test('sendDesktopNotification uses native WinRT Toast on Windows without NotifyI
   assert.equal(okCtrl, true);
   assert.equal(calls[3].opts.env.QAR_NOTIFY_TITLE, 'Auto-Resume');
   assert.equal(calls[3].opts.env.QAR_NOTIFY_BODY, 'Line1ok');
+
+  // Explicit kill-switch suppresses notifications even with a custom executor
+  assert.equal(
+    await sendDesktopNotification('Auto-Resume', 'Suppressed', {
+      platform: 'win32',
+      execFileImpl: fakeExec,
+      env: { QAR_DISABLE_DESKTOP_NOTIFICATIONS: '1' },
+    }),
+    false,
+  );
+  assert.equal(calls.length, 4);
+
+  // Inside node --test (NODE_TEST_CONTEXT), calling with default real execFile never spawns a real OS toast
+  assert.equal(await sendDesktopNotification('Auto-Resume', 'Should never spawn real OS toast'), false);
 });
 
 test('webhook provider detection, request formatting (Telegram/Discord/Slack/ntfy/Generic), and Cyrillic safety', async () => {

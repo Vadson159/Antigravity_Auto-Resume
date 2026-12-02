@@ -56,6 +56,7 @@ test('v3 Item 1: Inline chat widget exposes Snooze (+15m/+1h) and Schedule (HH:M
       conversationReader: { inspectLocal: () => null, readHookEvents: () => [], readConversationContext: () => null },
       getConversationMeta: async () => ({ projectId: 'p1', title: 'Inline Chat', runState: 'RUN_STATE_IDLE' }),
       sendMessage: async () => ({ ok: true }),
+      desktopNotifyImpl: async () => true,
       wakeLock: { setActive: () => {}, isActive: () => false, getStatus: () => ({ active: false }), dispose: () => {} },
     });
 
@@ -110,7 +111,14 @@ test('v3 Item 2: MCP server exposes annotations, resources, new tools (resume_no
   assert.equal(SERVER_INFO.version, manifest.version);
 
   // Every MCP tool must carry valid ToolAnnotations
-  const readOnlyTools = new Set(['get_quota_status', 'list_queue', 'get_history', 'get_settings']);
+  const readOnlyTools = new Set([
+    'get_quota_status',
+    'list_queue',
+    'open_dashboard',
+    'list_conversations',
+    'get_history',
+    'get_settings',
+  ]);
   for (const tool of MCP_TOOLS) {
     assert.ok(tool.annotations && typeof tool.annotations === 'object', `tool ${tool.name} missing annotations`);
     assert.equal(typeof tool.annotations.title, 'string');
@@ -121,7 +129,7 @@ test('v3 Item 2: MCP server exposes annotations, resources, new tools (resume_no
   }
   assert.deepEqual(
     MCP_RESOURCES.map(r => r.uri),
-    ['auto-resume://status', 'auto-resume://queue', 'auto-resume://history'],
+    ['auto-resume://status', 'auto-resume://queue', 'auto-resume://history', 'ui://quota-auto-resume/dashboard.html'],
   );
 
   const dir = mkdtempSync(join(tmpdir(), 'qar-v3-mcp-'));
@@ -132,6 +140,7 @@ test('v3 Item 2: MCP server exposes annotations, resources, new tools (resume_no
     { displayName: 'Gemini Models', buckets: [{ window: '5h', remainingFraction: 0.65, resetTime: new Date(T0 + 3600_000).toISOString() }] },
   ]);
 
+  const desktopToasts = [];
   const runtime = createSidecarRuntime({
     env,
     quotaTracker: {
@@ -143,6 +152,7 @@ test('v3 Item 2: MCP server exposes annotations, resources, new tools (resume_no
     conversationReader: { inspectLocal: () => null, readHookEvents: () => [], readConversationContext: () => null },
     getConversationMeta: async id => ({ projectId: 'p1', title: `Chat ${id.slice(0, 4)}`, runState: 'RUN_STATE_IDLE' }),
     sendMessage: async (id, prompt) => { sent.push({ id, prompt }); return { ok: true }; },
+    desktopNotifyImpl: async (title, body) => { desktopToasts.push({ title, body }); return true; },
     wakeLock: { setActive: () => {}, isActive: () => false, getStatus: () => ({ active: false }), dispose: () => {} },
   });
 
@@ -158,7 +168,7 @@ test('v3 Item 2: MCP server exposes annotations, resources, new tools (resume_no
 
     // resources/list + resources/templates/list
     const resList = await mcp.handleMessage({ jsonrpc: '2.0', id: 2, method: 'resources/list' });
-    assert.equal(resList.result.resources.length, 3);
+    assert.equal(resList.result.resources.length, 4);
     const tplList = await mcp.handleMessage({ jsonrpc: '2.0', id: 3, method: 'resources/templates/list' });
     assert.deepEqual(tplList.result.resourceTemplates, []);
 
@@ -234,6 +244,9 @@ test('v3 Item 2: MCP server exposes annotations, resources, new tools (resume_no
       sent[0].prompt,
       'Continue from checkpoint: Done: Extracted queue_policy.mjs | Next: Run integration tests | Files: sidecars/quota_auto_resume/queue_policy.mjs',
     );
+    assert.equal(desktopToasts.length, 1);
+    assert.equal(desktopToasts[0].title, 'Auto-Resume');
+    assert.equal(desktopToasts[0].body, 'Resumed "Chat 1111" manually.');
 
     // get_history tool + auto-resume://history resource
     const histRes = await mcp.handleMessage({

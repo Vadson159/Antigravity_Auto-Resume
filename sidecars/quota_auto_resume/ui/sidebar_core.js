@@ -4,7 +4,10 @@
 
     let lastOverview = null;
     let activeTab = 'main';
+    let activeSettingsTab = 'general';
     let activeWidgetTab = 'style';
+    let showQuotaCharts = false;
+    let scheduleRowOpen = false;
     let previewArmed = true;
     let previewBackdrop = 'theme';
     let widgetDraft = null;
@@ -23,6 +26,16 @@
     let webhookDirty = false;
     let promptDirty = false;
     let refreshInFlight = false;
+    let refreshQueued = false;
+    let convRefreshInFlight = false;
+    let convRefreshQueued = false;
+    let lastConversationsData = null;
+    let lastRenderedRecentSig = '';
+    let convFilter = 'all';
+    const selectedConvIds = new Set();
+    const armingConvIds = new Set();
+    let convFeedbackTimer = null;
+    let convSyncCounter = 0;
 
     function resolveLang(pref) {
       if (pref === 'ru' || pref === 'en') return pref;
@@ -237,7 +250,7 @@
       if (editingTaskId && typeof updateEditPromptPreview === 'function') {
         updateEditPromptPreview();
       }
-      if (activeTab === 'settings') {
+      if (activeTab === 'widget') {
         renderPreviewWidget(getEffectiveWidget(lastOverview.settings), lastOverview);
       }
     }

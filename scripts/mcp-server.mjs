@@ -1,18 +1,24 @@
 #!/usr/bin/env node
 // Zero-dependency stdio MCP server for Quota Auto-Resume.
-// Wraps the sidecar's authenticated loopback control server (control.json) so agents can
-// inspect quota timers, read MCP resources, save Graceful Checkpoints, and manage the
-// auto-resume queue & settings without terminal commands.
+// Wraps the sidecar's authenticated loopback control server (control.json) so agents and
+// embedded MCP App UI cards (`ui://quota-auto-resume/dashboard.html`) can inspect quota
+// timers/sparklines, discover quota-limited chats, save Graceful Checkpoints, and manage
+// the auto-resume queue & settings without terminal commands or CDP flags.
 
-import { readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { callSidecarControl } from './auto-resume-cli.mjs';
+import { createConversationDiscovery } from '../sidecars/quota_auto_resume/conversation_discovery.mjs';
+import { createConversationReader, resolveConversationDirectories } from '../sidecars/quota_auto_resume/conversation_reader.mjs';
 import { isConversationId } from '../sidecars/quota_auto_resume/host_bridge.mjs';
 import { loopbackFetch } from '../sidecars/quota_auto_resume/loopback_fetch.mjs';
-import { createSettingsStore, getStateDir } from '../sidecars/quota_auto_resume/settings.mjs';
+import { createMcpAppHtml, MCP_APP_MIME_TYPE, MCP_APP_URI } from '../sidecars/quota_auto_resume/mcp_app_ui.mjs';
+import { createSettingsStore, getStateDir, maskSettingsSecrets } from '../sidecars/quota_auto_resume/settings.mjs';
 import { MAX_HISTORY, saveHandoffCheckpoint } from '../sidecars/quota_auto_resume/state_store.mjs';
 import { PLUGIN_VERSION } from '../sidecars/quota_auto_resume/version.mjs';
+
+export { MCP_APP_MIME_TYPE, MCP_APP_URI };
 
 export const SERVER_INFO = Object.freeze({
   name: 'quota-auto-resume',
@@ -20,6 +26,26 @@ export const SERVER_INFO = Object.freeze({
 });
 
 const SUPPORTED_PROTOCOL_VERSION = '2024-11-05';
+
+const INLINE_UI_META = Object.freeze({
+  ui: Object.freeze({ resourceUri: MCP_APP_URI }),
+  'ui/resourceUri': MCP_APP_URI,
+});
+
+const ENTRYPOINT_UI_META = Object.freeze({
+  ui: Object.freeze({ resourceUri: MCP_APP_URI }),
+  'ui/resourceUri': MCP_APP_URI,
+  'com.google.antigravity/ui': Object.freeze({
+    entrypoints: Object.freeze([
+      Object.freeze({ type: 'aux_pane', title: 'Auto-Resume' }),
+      Object.freeze({ type: 'global', title: 'Auto-Resume' }),
+    ]),
+  }),
+});
+
+const APP_ONLY_META = Object.freeze({
+  ui: Object.freeze({ visibility: Object.freeze(['app']) }),
+});
 
 export const MCP_RESOURCES = Object.freeze([
   {
@@ -41,13 +67,22 @@ export const MCP_RESOURCES = Object.freeze([
     description: 'Recent auto-resume completion, resume, cancellation, and failure events with lifetime wait-savings stats.',
     mimeType: 'application/json',
   },
+  {
+    uri: MCP_APP_URI,
+    name: 'Auto-Resume Interactive Dashboard',
+    description:
+      'Interactive MCP App UI displaying 5-hour/weekly quota sparklines, live countdowns, and Arm/Snooze/Pause/Resume Now controls directly in chat without CDP.',
+    mimeType: MCP_APP_MIME_TYPE,
+    _meta: { ui: { prefersBorder: false } },
+  },
 ]);
 
 export const MCP_TOOLS = Object.freeze([
   {
     name: 'get_quota_status',
     description:
-      'Get current 5-hour and weekly quota percentages, reset countdown timers, burn-rate predictions, sparkline analytics, quiet hours, wake lock status, and optionally a specific conversation state.',
+      'Get current 5-hour and weekly quota percentages, reset countdown timers, burn-rate predictions, sparkline analytics, quiet hours, wake lock status, and optionally a specific conversation state. Renders an interactive MCP App card inline in chat.',
+    _meta: INLINE_UI_META,
     annotations: {
       title: 'Get Quota Status',
       readOnlyHint: true,
@@ -72,7 +107,9 @@ export const MCP_TOOLS = Object.freeze([
   },
   {
     name: 'list_queue',
-    description: 'List all conversations currently armed or scheduled in the Auto-Resume queue in priority order.',
+    description:
+      'List all conversations currently armed or scheduled in the Auto-Resume queue in priority order. Renders an interactive MCP App card inline in chat.',
+    _meta: INLINE_UI_META,
     annotations: {
       title: 'List Auto-Resume Queue',
       readOnlyHint: true,
@@ -83,6 +120,88 @@ export const MCP_TOOLS = Object.freeze([
     inputSchema: {
       type: 'object',
       properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'open_dashboard',
+    description:
+      'Open the interactive Auto-Resume MCP App dashboard (quota sparklines, armed queue, and quota-limited chat discovery) in the side pane or full-page view without requiring CDP.',
+    _meta: ENTRYPOINT_UI_META,
+    annotations: {
+      title: 'Open Auto-Resume Dashboard',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        conversationId: {
+          type: 'string',
+          description: 'Optional conversation UUID to highlight in the dashboard.',
+        },
+        refresh: {
+          type: 'boolean',
+          description: 'If true, force-refreshes quota timers before opening.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'list_conversations',
+    description:
+      'Discover recent interactive conversations via ConversationService/ListConversations, highlighting background chats currently stopped on a quota limit.',
+    _meta: INLINE_UI_META,
+    annotations: {
+      title: 'List Recent Conversations',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 50,
+          description: 'Maximum number of recent conversations to inspect (default 25).',
+        },
+        projectId: {
+          type: 'string',
+          description: 'Optional project ID filter.',
+        },
+        onlyQuotaLimited: {
+          type: 'boolean',
+          description: 'If true, return only conversations currently stopped on a quota limit.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'arm_all_limited',
+    description:
+      'Bulk-arm all discovered recent conversations that are currently stopped on a quota limit and not yet in the Auto-Resume queue.',
+    annotations: {
+      title: 'Queue All Quota-Limited Chats',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'Optional project ID filter.' },
+        resumePrompt: { type: 'string', description: 'Optional custom resume prompt for newly armed chats.' },
+        loopMode: { type: 'string', enum: ['once', 'until_done'], description: 'Optional loop mode override.' },
+        maxCycles: { type: 'integer', minimum: 1, maximum: 20, description: 'Optional max cycles in until_done mode.' },
+      },
       additionalProperties: false,
     },
   },
@@ -102,6 +221,7 @@ export const MCP_TOOLS = Object.freeze([
       required: ['conversationId'],
       properties: {
         conversationId: { type: 'string', description: 'Conversation UUID to arm.' },
+        projectId: { type: 'string', description: 'Optional project ID (preserves project context for cross-project background chats).' },
         resumePrompt: {
           type: 'string',
           description:
@@ -173,6 +293,27 @@ export const MCP_TOOLS = Object.freeze([
     },
   },
   {
+    name: 'bulk_queue_action',
+    description: 'App-only bulk action (pause/unpause/clear queue, clear history, or send test notification) invoked by the interactive MCP App UI.',
+    _meta: APP_ONLY_META,
+    annotations: {
+      title: 'Bulk Queue Action',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: 'object',
+      required: ['action'],
+      properties: {
+        action: { type: 'string', enum: ['pause_all', 'unpause_all', 'clear_queue', 'clear_history', 'test_notification'] },
+        includeGitGuard: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'resume_now',
     description: 'Trigger an immediate resume message for a conversation (arms first if not already queued).',
     annotations: {
@@ -213,7 +354,8 @@ export const MCP_TOOLS = Object.freeze([
   },
   {
     name: 'get_settings',
-    description: 'Read current Quota Auto-Resume plugin settings (queue mode, quiet hours, webhook config, checkpoint thresholds, presets, etc.).',
+    description:
+      'Read current Quota Auto-Resume plugin settings (queue mode, quiet hours, webhook config with secrets masked, checkpoint thresholds, presets, etc.).',
     annotations: {
       title: 'Get Auto-Resume Settings',
       readOnlyHint: true,
@@ -229,7 +371,7 @@ export const MCP_TOOLS = Object.freeze([
   },
   {
     name: 'update_settings',
-    description: 'Update one or more Quota Auto-Resume settings (validated & persisted immediately).',
+    description: 'Update one or more Quota Auto-Resume settings (validated & persisted immediately; returned webhookUrl is masked).',
     annotations: {
       title: 'Update Auto-Resume Settings',
       readOnlyHint: false,
@@ -282,7 +424,22 @@ export const MCP_TOOLS = Object.freeze([
         },
         language: { type: 'string', enum: ['auto', 'en', 'ru'] },
         showInlineCheckbox: { type: 'boolean' },
+        showSidebarButton: { type: 'boolean' },
         showBothTimersInline: { type: 'boolean' },
+        customPromptPresets: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              label: { type: 'string' },
+              prompt: { type: 'string' },
+            },
+            additionalProperties: false,
+          },
+        },
+        widget: { type: 'object', description: 'Partial inline chat widget style, layout, element, or display patch.' },
+        resetWidget: { type: 'boolean', description: 'If true, resets inline chat widget settings to defaults.' },
       },
       additionalProperties: false,
     },
@@ -324,11 +481,20 @@ function readJsonSafe(filePath) {
   }
 }
 
+function maskOverviewSecrets(overview) {
+  if (!overview || typeof overview !== 'object') return overview;
+  if (!overview.settings || typeof overview.settings !== 'object') return overview;
+  return {
+    ...overview,
+    settings: maskSettingsSecrets(overview.settings),
+  };
+}
+
 function readOfflineOverview(env = process.env) {
   const dir = getStateDir(env);
   const state = readJsonSafe(join(dir, 'state.json')) || { tasks: {}, history: [], stats: { totalResumed: 0, totalSavedWaitMs: 0 } };
   const snapshot = readJsonSafe(join(dir, 'quota_snapshot.json'));
-  const settings = createSettingsStore({ env }).read();
+  const settings = maskSettingsSecrets(createSettingsStore({ env }).read());
   const armedTasks = Object.values(state.tasks || {}).sort((a, b) => {
     const pa = Number.isFinite(a?.priority) ? a.priority : Number.MAX_SAFE_INTEGER;
     const pb = Number.isFinite(b?.priority) ? b.priority : Number.MAX_SAFE_INTEGER;
@@ -364,8 +530,10 @@ function filterHistoryPayload(allHistory, stats, { limit = MAX_HISTORY, conversa
 }
 
 function okToolResult(data) {
+  const structured = data && typeof data === 'object' && !Array.isArray(data) ? data : { data };
   return {
     content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
+    structuredContent: structured,
     isError: false,
   };
 }
@@ -374,6 +542,7 @@ function errToolResult(message, extra = null) {
   const payload = extra ? { ok: false, error: message, ...extra } : { ok: false, error: message };
   return {
     content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+    structuredContent: payload,
     isError: true,
   };
 }
@@ -387,7 +556,7 @@ export function createMcpHandler({ env = process.env, fetchImpl = loopbackFetch 
     }
     const res = await call('/api/overview', params.conversationId ? { conversationId: params.conversationId } : {});
     if (res.connected && res.ok) {
-      return res.data;
+      return maskOverviewSecrets(res.data);
     }
     return readOfflineOverview(env);
   }
@@ -396,10 +565,14 @@ export function createMcpHandler({ env = process.env, fetchImpl = loopbackFetch 
     const res = await call('/api/overview', {});
     if (res.connected && res.ok) {
       return {
+        nowMs: res.data?.nowMs || Date.now(),
+        language: res.data?.settings?.language || 'auto',
         queueMode: res.data?.settings?.queueMode || 'parallel',
         quietHoursActive: Boolean(res.data?.quietHoursActive),
         wakeLockActive: Boolean(res.data?.wakeLockActive),
         wakeLockStatus: res.data?.wakeLockStatus || null,
+        quotaGroups: Array.isArray(res.data?.quotaGroups) ? res.data.quotaGroups : [],
+        quotaFetchedAtMs: res.data?.quotaFetchedAtMs || 0,
         armedTasks: res.data?.armedTasks || [],
         stats: res.data?.stats || { totalResumed: 0, totalSavedWaitMs: 0 },
       };
@@ -407,10 +580,64 @@ export function createMcpHandler({ env = process.env, fetchImpl = loopbackFetch 
     const offline = readOfflineOverview(env);
     return {
       offline: true,
+      nowMs: offline.nowMs,
+      language: offline.settings?.language || 'auto',
       queueMode: offline.settings?.queueMode || 'parallel',
+      quotaGroups: offline.quotaGroups,
+      quotaFetchedAtMs: offline.quotaFetchedAtMs,
       armedTasks: offline.armedTasks,
       stats: offline.stats,
     };
+  }
+
+  async function fetchConversationsData(params = {}) {
+    const res = await call('/api/conversations', {
+      ...(params.limit !== undefined ? { limit: params.limit } : {}),
+      ...(params.projectId ? { projectId: params.projectId } : {}),
+      ...(params.onlyQuotaLimited ? { onlyQuotaLimited: true } : {}),
+    });
+    if (res.connected && res.ok) {
+      return res.data;
+    }
+    try {
+      const dir = getStateDir(env);
+      const state = readJsonSafe(join(dir, 'state.json')) || { tasks: {} };
+      const snapshot = readJsonSafe(join(dir, 'quota_snapshot.json'));
+      const reader = createConversationReader({
+        stateDir: dir,
+        conversationDirs: resolveConversationDirectories(env.ANTIGRAVITY_EXECUTABLE_DATA_DIR),
+        env,
+      });
+      const discovery = createConversationDiscovery({
+        listConversations: async () => ({ ok: false, source: 'unavailable', conversations: [], nextPageToken: '' }),
+        conversationReader: reader,
+        quotaTracker: { getCached: () => ({ groups: Array.isArray(snapshot?.groups) ? snapshot.groups : [] }) },
+        getState: () => state,
+        arm: async () => {
+          throw new Error('Sidecar offline');
+        },
+      });
+      const localRes = await discovery.discoverConversations({
+        limit: params.limit,
+        projectId: params.projectId,
+        onlyQuotaLimited: Boolean(params.onlyQuotaLimited),
+      });
+      return {
+        ...localRes,
+        offline: true,
+      };
+    } catch {
+      return {
+        ok: true,
+        offline: true,
+        source: 'offline',
+        conversations: [],
+        totalCount: 0,
+        quotaLimitedCount: 0,
+        quotaLimitedUnarmedCount: 0,
+        nextPageToken: '',
+      };
+    }
   }
 
   async function fetchHistoryData(params = {}) {
@@ -438,6 +665,28 @@ export function createMcpHandler({ env = process.env, fetchImpl = loopbackFetch 
       return okToolResult(await fetchQueueData());
     }
 
+    if (name === 'open_dashboard') {
+      const [statusData, conversationsData] = await Promise.all([
+        fetchStatusData(params),
+        fetchConversationsData({ limit: 20 }),
+      ]);
+      return okToolResult({
+        ...statusData,
+        conversationsData,
+      });
+    }
+
+    if (name === 'list_conversations') {
+      return okToolResult(await fetchConversationsData(params));
+    }
+
+    if (name === 'arm_all_limited') {
+      const res = await call('/api/arm-all-limited', params);
+      if (!res.connected) return errToolResult('Auto-Resume sidecar is not running.');
+      if (!res.ok) return errToolResult(res.error || 'Failed to arm quota-limited conversations', res.data);
+      return okToolResult(res.data);
+    }
+
     if (name === 'get_history') {
       return okToolResult(await fetchHistoryData(params));
     }
@@ -445,9 +694,9 @@ export function createMcpHandler({ env = process.env, fetchImpl = loopbackFetch 
     if (name === 'get_settings') {
       const res = await call('/api/settings', {});
       if (res.connected && res.ok) {
-        return okToolResult(res.data);
+        return okToolResult(maskSettingsSecrets(res.data));
       }
-      return okToolResult({ offline: true, ...createSettingsStore({ env }).read() });
+      return okToolResult({ offline: true, ...maskSettingsSecrets(createSettingsStore({ env }).read()) });
     }
 
     if (name === 'update_settings') {
@@ -457,10 +706,10 @@ export function createMcpHandler({ env = process.env, fetchImpl = loopbackFetch 
       const res = await call('/api/settings', params);
       if (res.connected) {
         if (!res.ok) return errToolResult(res.error || 'Failed to update settings', res.data);
-        return okToolResult(res.data);
+        return okToolResult(maskSettingsSecrets(res.data));
       }
       const updated = createSettingsStore({ env }).update(params);
-      return okToolResult({ offline: true, ...updated });
+      return okToolResult({ offline: true, ...maskSettingsSecrets(updated) });
     }
 
     if (name === 'arm_conversation') {
@@ -503,6 +752,29 @@ export function createMcpHandler({ env = process.env, fetchImpl = loopbackFetch 
       const res = await call('/api/update-task', { ...params, conversationId });
       if (!res.connected) return errToolResult('Auto-Resume sidecar is not running.');
       if (!res.ok || !res.data?.ok) return errToolResult(res.error || 'Task not found', res.data);
+      return okToolResult(res.data);
+    }
+
+    if (name === 'bulk_queue_action') {
+      const action = String(params.action || '').trim();
+      const route =
+        action === 'pause_all'
+          ? '/api/pause-all'
+          : action === 'unpause_all'
+            ? '/api/unpause-all'
+            : action === 'clear_queue'
+              ? '/api/clear-queue'
+              : action === 'clear_history'
+                ? '/api/clear-history'
+                : action === 'test_notification'
+                  ? '/api/test-notification'
+                  : '';
+      if (!route) {
+        return errToolResult('Invalid action (expected pause_all, unpause_all, clear_queue, clear_history, or test_notification)');
+      }
+      const res = await call(route, action === 'unpause_all' ? { includeGitGuard: Boolean(params.includeGitGuard) } : {});
+      if (!res.connected) return errToolResult('Auto-Resume sidecar is not running.');
+      if (!res.ok) return errToolResult(res.error || 'Bulk queue action failed', res.data);
       return okToolResult(res.data);
     }
 
@@ -562,6 +834,26 @@ export function createMcpHandler({ env = process.env, fetchImpl = loopbackFetch 
       const data = await fetchHistoryData({});
       return {
         contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data, null, 2) }],
+      };
+    }
+    if (uri === MCP_APP_URI) {
+      let html = '';
+      const overridePath = String(env.QUOTA_AUTO_RESUME_MCP_APP_HTML || '').trim();
+      if (overridePath && existsSync(overridePath)) {
+        try {
+          html = readFileSync(overridePath, 'utf8');
+        } catch {}
+      }
+      if (!html) html = createMcpAppHtml();
+      return {
+        contents: [
+          {
+            uri: MCP_APP_URI,
+            mimeType: MCP_APP_MIME_TYPE,
+            text: html,
+            _meta: { ui: { prefersBorder: false } },
+          },
+        ],
       };
     }
     return null;

@@ -388,7 +388,7 @@ test('Item 2: PreInvocation hook injects Graceful Checkpoint systemMessage near 
     const injectedMsg = parsed.injectSteps[0]?.systemMessage?.systemMessage;
     assert.equal(typeof injectedMsg, 'string');
     assert.ok(injectedMsg.includes('Graceful Checkpoint'));
-    assert.ok(existsSync(join(stateDir, 'checkpoint_state.json')));
+    assert.ok(existsSync(join(stateDir, 'checkpoint_state', `${CONV_1}.json`)));
   } finally {
     rmSync(stateDir, { recursive: true, force: true });
   }
@@ -417,6 +417,7 @@ test('Item 3: Built-in stdio MCP server exposes all 5 tools and controls live si
     conversationReader: { inspectLocal: () => null, readHookEvents: () => [], readConversationContext: () => null },
     getConversationMeta: async id => ({ projectId: 'p1', title: `Chat ${id.slice(0, 4)}`, runState: 'RUN_STATE_IDLE' }),
     sendMessage: async () => ({ ok: true }),
+    desktopNotifyImpl: async () => true,
     wakeLock: { setActive: () => {}, isActive: () => false, getStatus: () => ({ active: false }), dispose: () => {} },
   });
 
@@ -465,12 +466,16 @@ test('Item 3: Built-in stdio MCP server exposes all 5 tools and controls live si
     const listTools = await sendRpc(2, 'tools/list');
     const names = listTools.result.tools.map(t => t.name).sort();
     assert.deepEqual(names, [
+      'arm_all_limited',
       'arm_conversation',
+      'bulk_queue_action',
       'disarm_conversation',
       'get_history',
       'get_quota_status',
       'get_settings',
+      'list_conversations',
       'list_queue',
+      'open_dashboard',
       'resume_now',
       'save_checkpoint',
       'update_settings',
@@ -1097,6 +1102,7 @@ test('CLI supports --in scheduled launch, snooze, pause-all, unpause-all, and cl
     conversationReader: { inspectLocal: () => null, readHookEvents: () => [], readConversationContext: () => null },
     getConversationMeta: async () => ({ projectId: 'p1', title: 'CLI Chat', runState: 'RUN_STATE_IDLE' }),
     sendMessage: async () => ({ ok: true }),
+    desktopNotifyImpl: async () => true,
     wakeLock: { setActive: () => {}, isActive: () => false, getStatus: () => ({ active: false }), dispose: () => {} },
   });
 

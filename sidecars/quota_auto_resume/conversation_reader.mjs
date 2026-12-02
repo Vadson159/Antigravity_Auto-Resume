@@ -1,7 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { getConversationContextDir, getHookEventsDir, safeStateKey } from './hook_store.mjs';
 import { classifyQuotaError } from './quota_errors.mjs';
 import { getStateDir } from './settings.mjs';
 
@@ -243,10 +244,14 @@ export function createConversationReader(options = {}) {
   const dirs = options.conversationDirs || resolveConversationDirectories(options.dataDir);
   const stateDir = options.stateDir || getStateDir(options.env);
   const hookEventsPath = join(stateDir, 'hook_events.json');
+  const hookEventsDir = getHookEventsDir(stateDir);
   const contextPath = join(stateDir, 'conversation_context.json');
+  const contextDir = getConversationContextDir(stateDir);
   const cache = new Map(); // dbPath -> { key, value }
-  let hookCache = { mtimeMs: -1, size: -1, events: [] };
-  let contextCache = { mtimeMs: -1, size: -1, map: {} };
+  const hookFileCache = new Map(); // filePath -> { key, event }
+  const contextFileCache = new Map(); // filePath -> { key, value }
+  let legacyHookCache = { mtimeMs: -1, size: -1, events: [] };
+  let legacyContextCache = { mtimeMs: -1, size: -1, map: {} };
 
   function findDbPath(conversationId) {
     if (!conversationId || !/^[0-9a-zA-Z_-]+$/.test(conversationId)) return null;
@@ -275,41 +280,129 @@ export function createConversationReader(options = {}) {
     }
   }
 
-  function readHookEvents() {
+  function readLegacyHookEvents() {
     try {
       const st = statSync(hookEventsPath, { throwIfNoEntry: false });
       if (!st?.isFile()) {
-        hookCache = { mtimeMs: -1, size: -1, events: [] };
+        legacyHookCache = { mtimeMs: -1, size: -1, events: [] };
         return [];
       }
-      if (st.mtimeMs !== hookCache.mtimeMs || st.size !== hookCache.size) {
-        const raw = JSON.parse(readFileSync(hookEventsPath, 'utf8'));
-        hookCache = {
+      if (st.mtimeMs !== legacyHookCache.mtimeMs || st.size !== legacyHookCache.size) {
+        const raw = JSON.parse(readFileSync(hookEventsPath, 'utf8').replace(/^\uFEFF/, ''));
+        legacyHookCache = {
           mtimeMs: st.mtimeMs,
           size: st.size,
           events: Array.isArray(raw?.events) ? raw.events : [],
         };
       }
-      return hookCache.events;
+      return legacyHookCache.events;
     } catch {
       return [];
     }
   }
 
+  function readPerConversationHookEvents() {
+    const dirStat = statSync(hookEventsDir, { throwIfNoEntry: false });
+    if (!dirStat?.isDirectory()) {
+      hookFileCache.clear();
+      return [];
+    }
+    let files;
+    try {
+      files = readdirSync(hookEventsDir).filter(name => typeof name === 'string' && name.endsWith('.json'));
+    } catch {
+      return [];
+    }
+
+    const activePaths = new Set();
+    const out = [];
+    for (const name of files) {
+      const full = join(hookEventsDir, name);
+      activePaths.add(full);
+      try {
+        const st = statSync(full, { throwIfNoEntry: false });
+        if (!st?.isFile()) continue;
+        const key = `${st.mtimeMs}:${st.size}:${st.ino || 0}`;
+        const hit = hookFileCache.get(full);
+        if (hit && hit.key === key) {
+          if (hit.event) out.push(hit.event);
+          continue;
+        }
+        const parsed = JSON.parse(readFileSync(full, 'utf8').replace(/^\uFEFF/, ''));
+        const event = parsed && typeof parsed === 'object' && parsed.conversationId ? parsed : null;
+        hookFileCache.set(full, { key, event });
+        if (event) out.push(event);
+      } catch {
+        // Ignore transient partial/removed files.
+      }
+    }
+
+    for (const cachedPath of hookFileCache.keys()) {
+      if (!activePaths.has(cachedPath)) hookFileCache.delete(cachedPath);
+    }
+    return out;
+  }
+
+  function readHookEvents() {
+    const perConv = readPerConversationHookEvents();
+    const legacy = readLegacyHookEvents();
+    if (!perConv.length && !legacy.length) return [];
+
+    /** @type {Map<string, Record<string, any>>} */
+    const byConv = new Map();
+    for (const ev of legacy) {
+      if (!ev?.conversationId) continue;
+      const prev = byConv.get(ev.conversationId);
+      if (!prev || (Number(ev.recordedAtMs) || 0) >= (Number(prev.recordedAtMs) || 0)) {
+        byConv.set(ev.conversationId, ev);
+      }
+    }
+    for (const ev of perConv) {
+      if (!ev?.conversationId) continue;
+      const prev = byConv.get(ev.conversationId);
+      if (!prev || (Number(ev.recordedAtMs) || 0) >= (Number(prev.recordedAtMs) || 0)) {
+        byConv.set(ev.conversationId, ev);
+      }
+    }
+
+    return [...byConv.values()].sort((a, b) => (Number(b.recordedAtMs) || 0) - (Number(a.recordedAtMs) || 0));
+  }
+
   function readConversationContext(conversationId) {
-    if (!conversationId) return null;
+    const convId = String(conversationId || '').trim();
+    if (!convId) return null;
+
+    // Prefer race-free per-conversation context file.
+    const perFile = join(contextDir, `${safeStateKey(convId)}.json`);
+    try {
+      const st = statSync(perFile, { throwIfNoEntry: false });
+      if (st?.isFile()) {
+        const key = `${st.mtimeMs}:${st.size}:${st.ino || 0}`;
+        const hit = contextFileCache.get(perFile);
+        if (hit && hit.key === key) return hit.value;
+        const parsed = JSON.parse(readFileSync(perFile, 'utf8').replace(/^\uFEFF/, ''));
+        const value = parsed && typeof parsed === 'object' ? parsed : null;
+        contextFileCache.set(perFile, { key, value });
+        if (contextFileCache.size > 128) contextFileCache.delete(contextFileCache.keys().next().value);
+        if (value) return value;
+      } else {
+        contextFileCache.delete(perFile);
+      }
+    } catch {}
+
+    // Fallback to legacy monolithic conversation_context.json.
     try {
       const st = statSync(contextPath, { throwIfNoEntry: false });
       if (!st?.isFile()) return null;
-      if (st.mtimeMs !== contextCache.mtimeMs || st.size !== contextCache.size) {
-        const parsed = JSON.parse(readFileSync(contextPath, 'utf8'));
-        contextCache = {
+      if (st.mtimeMs !== legacyContextCache.mtimeMs || st.size !== legacyContextCache.size) {
+        const parsed = JSON.parse(readFileSync(contextPath, 'utf8').replace(/^\uFEFF/, ''));
+        legacyContextCache = {
           mtimeMs: st.mtimeMs,
           size: st.size,
           map: parsed?.conversations && typeof parsed.conversations === 'object' ? parsed.conversations : {},
         };
       }
-      return contextCache.map[conversationId] || null;
+      return legacyContextCache.map[convId] || null;
     } catch {
       return null;
     }
@@ -318,6 +411,7 @@ export function createConversationReader(options = {}) {
   return {
     conversationDirs: dirs,
     hookEventsPath,
+    hookEventsDir,
     findDbPath,
     inspectLocal,
     readHookEvents,

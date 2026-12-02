@@ -97,6 +97,7 @@ declare var location: any;
 declare var navigator: any;
 declare var MutationObserver: any;
 declare function getComputedStyle(elt: any): any;
+declare function requestAnimationFrame(cb: () => void): number;
 
 // Injected bundle globals inside cdp/widget_runtime.mjs installAutoResumeRuntime()
 declare const WIDGET_CSS: string;
@@ -109,9 +110,13 @@ declare function computeCheckInk(hex: string): string;
 declare function mergeWidgetPatch(baseCfg: any, patch: any, meta: any): any;
 declare function applyWidgetCssVars(hostEl: any, cardEl: any, cfg: any, prefix?: string): void;
 declare function formatCountdown(targetResetAtMs: number, nowMs: number, lang?: string): string;
+declare function formatDurationShort(ms: number, lang?: string): string;
 declare function formatLocalResetClock(targetResetAtMs: number, nowMs?: number, lang?: string): string;
 declare function resolveWidgetLang(cfg: any, panelLang?: string, navLang?: string): string;
 declare function findConversationViews(): any[];
 declare function readLastStepErrorFromFiber(conversationId: string): string;
 declare function findQuotaBannerAnchor(view: any, serverConfirmedQuotaError: boolean): any;
 declare function readRendererQuotaGroups(view: any): Promise<any>;
+declare function renderWidgetCard(m: any, viewState: any, nowMs: number, ctx: any): void;
+declare function createDomScanController(deps: any): any;
+declare function createSidebarLauncherController(deps: any): any;

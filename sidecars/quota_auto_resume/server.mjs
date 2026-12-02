@@ -12,13 +12,14 @@ import { createServer } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { atomicWriteJsonSync } from './fs_utils.mjs';
-import { createSettingsStore, getStateDir } from './settings.mjs';
+import { createSettingsStore, getStateDir, maskSettingsSecrets } from './settings.mjs';
 import { createQuotaTracker } from './quota_tracker.mjs';
 import { createConversationReader, resolveConversationDirectories } from './conversation_reader.mjs';
+import { createConversationDiscovery } from './conversation_discovery.mjs';
 import { createResumeScheduler } from './resume_scheduler.mjs';
 import { startChatInjector } from './chat_injector.mjs';
 import { createSidebarHtml, UI_VERSION } from './sidebar_ui.mjs';
-import { getConversationInfo, installAsyncHostRoutes, installEpipeGuard, sendResumeMessage } from './host_bridge.mjs';
+import { getConversationInfo, installAsyncHostRoutes, installEpipeGuard, listConversations, sendResumeMessage } from './host_bridge.mjs';
 import { dispatchNotification, sendDesktopNotification } from './notifier.mjs';
 import { createWakeLock } from './wake_lock.mjs';
 import { startLsWatchdog, startSelfReloadWatcher } from './watchdog.mjs';
@@ -42,7 +43,7 @@ export function createSidecarRuntime(options = {}) {
   const conversationDirs = resolveConversationDirectories(env.ANTIGRAVITY_EXECUTABLE_DATA_DIR);
   const conversationReader = options.conversationReader || createConversationReader({ conversationDirs, env });
   const wakeLock = options.wakeLock || createWakeLock();
-  const desktopNotifyImpl = options.desktopNotifyImpl || sendDesktopNotification;
+  const desktopNotifyImpl = options.desktopNotifyImpl || ((title, body) => sendDesktopNotification(title, body, { env }));
   const fetchImpl = options.fetchImpl || fetch;
 
   const notify = (title, body, metaOpts = {}) =>
@@ -66,8 +67,82 @@ export function createSidecarRuntime(options = {}) {
     env,
   });
 
+  const listConversationsFn = options.listConversations || (opts => listConversations({ ...opts, env }));
+
+  const discovery = createConversationDiscovery({
+    listConversations: listConversationsFn,
+    conversationReader,
+    quotaTracker,
+    getState: scheduler.getState,
+    getObservedQuotaHits: scheduler.getObservedQuotaHits,
+    ingestHookEvents: scheduler.ingestHookEvents,
+    arm: scheduler.arm,
+  });
+
   let chatInjector = null;
   const activeModelByConv = new Map();
+  let cachedDrawerDiscovery = null;
+  let lastDrawerDiscoveryMs = 0;
+
+  async function refreshDrawerDiscovery(force = false) {
+    const nowMs = Date.now();
+    if (!force && cachedDrawerDiscovery && nowMs - lastDrawerDiscoveryMs < 12_000) {
+      return cachedDrawerDiscovery;
+    }
+    try {
+      cachedDrawerDiscovery = await discovery.discoverConversations({ limit: 20 });
+      lastDrawerDiscoveryMs = Date.now();
+    } catch {}
+    return cachedDrawerDiscovery;
+  }
+
+  async function buildGlobalState({ drawerOpen = false, activeConversationId = '' } = {}) {
+    const settings = settingsStore.read();
+    const convId = String(activeConversationId || '').trim();
+    const overview = scheduler.getOverview(convId, activeModelByConv.get(convId) || '');
+    const armed = Array.isArray(overview.armedTasks) ? overview.armedTasks : [];
+    const pausedCount = armed.filter(t => t.status === 'paused').length;
+    const quotaSummary = (overview.quotaGroups || [])
+      .slice(0, 2)
+      .map(g => {
+        const b5 = (g.buckets || []).find(b => b.window === '5h') || g.buckets?.[0];
+        return b5 ? `${g.shortName || g.displayName} ${b5.remainingPct}%` : '';
+      })
+      .filter(Boolean)
+      .join(' · ');
+
+    const conversationsData = drawerOpen ? await refreshDrawerDiscovery(false) : cachedDrawerDiscovery;
+    const armedSet = new Set(armed.map(t => t.conversationId));
+    const limitedUnarmedCount = Array.isArray(conversationsData?.conversations)
+      ? conversationsData.conversations.filter(c => c.hasQuotaError && !armedSet.has(c.conversationId)).length
+      : 0;
+
+    if (!drawerOpen) {
+      return {
+        showSidebarButton: settings.showSidebarButton !== false,
+        language: settings.language || 'auto',
+        armedCount: armed.length,
+        pausedCount,
+        limitedUnarmedCount,
+        quotaSummary,
+      };
+    }
+
+    const { nowMs: _omitNow, ...stableOverview } = overview;
+    return {
+      showSidebarButton: settings.showSidebarButton !== false,
+      language: settings.language || 'auto',
+      armedCount: armed.length,
+      pausedCount,
+      limitedUnarmedCount,
+      quotaSummary,
+      overview: {
+        ...stableOverview,
+        settings: maskSettingsSecrets(overview.settings),
+      },
+      conversationsData: conversationsData || null,
+    };
+  }
 
   function buildPaneViewState(conversationId, modelName = '') {
     if (modelName) activeModelByConv.set(conversationId, modelName);
@@ -98,17 +173,69 @@ export function createSidecarRuntime(options = {}) {
       settingsStore.update({ resetWidget: true });
       return;
     }
+    if (action.type === 'update_settings' && action.settings && typeof action.settings === 'object') {
+      const updated = settingsStore.update(action.settings);
+      scheduler.updateWakeLock(updated);
+      return;
+    }
+    if (action.type === 'pause_all') {
+      scheduler.pauseAllTasks();
+      return;
+    }
+    if (action.type === 'unpause_all') {
+      await scheduler.unpauseAllTasks({ includeGitGuard: Boolean(action.includeGitGuard) });
+      return;
+    }
+    if (action.type === 'clear_queue') {
+      scheduler.clearQueue('queue_cleared');
+      return;
+    }
+    if (action.type === 'arm_all_limited') {
+      await discovery.armAllQuotaLimited({});
+      await refreshDrawerDiscovery(true);
+      return;
+    }
+    if (action.type === 'refresh_quota') {
+      await quotaTracker.getSnapshot(true);
+      await scheduler.tick();
+      return;
+    }
+    if (action.type === 'refresh_conversations') {
+      await refreshDrawerDiscovery(true);
+      return;
+    }
+    if (action.type === 'test_notification') {
+      await dispatchNotification(
+        'Auto-Resume',
+        'Test notification — alerts and webhooks are configured correctly.',
+        {
+          settings: settingsStore.read(),
+          event: 'test',
+          forceDesktop: true,
+          desktopNotifyImpl,
+          fetchImpl,
+        },
+      );
+      return;
+    }
     const convId = action.conversationId;
     if (!convId) return;
     if (action.type === 'arm') {
       await scheduler.arm(convId, {
+        projectId: action.projectId || '',
+        title: action.title || '',
         modelName: action.modelName || activeModelByConv.get(convId) || '',
+        quotaGroup: action.quotaGroup || '',
         resumePrompt: action.resumePrompt,
         loopMode: action.loopMode,
         maxCycles: action.maxCycles,
+        lastUserInput: action.lastUserInput,
+        workspacePaths: action.workspacePaths,
       });
     } else if (action.type === 'disarm') {
       scheduler.disarm(convId, 'user_unchecked');
+    } else if (action.type === 'pause') {
+      scheduler.pauseTask(convId);
     } else if (action.type === 'update_prompt') {
       if (scheduler.getState().tasks[convId]) {
         scheduler.updateTask(convId, { resumePrompt: action.resumePrompt });
@@ -170,7 +297,15 @@ export function createSidecarRuntime(options = {}) {
 
   function createApiHandlers(getDefaults = () => ({ conversationId: '', projectId: '' })) {
     const resolveConvId = data => String(data?.conversationId || getDefaults().conversationId || '').trim();
-    const resolveProjectId = data => String(data?.projectId || getDefaults().projectId || '').trim();
+    const resolveProjectId = (data, convId) => {
+      const explicit = String(data?.projectId || '').trim();
+      if (explicit) return explicit;
+      const defaults = getDefaults();
+      if (!data?.conversationId || (defaults.conversationId && convId === defaults.conversationId)) {
+        return String(defaults.projectId || '').trim();
+      }
+      return '';
+    };
 
     return {
       '/api/overview': async (data = {}) => {
@@ -188,7 +323,7 @@ export function createSidecarRuntime(options = {}) {
       '/api/arm': async (data = {}) => {
         const convId = resolveConvId(data);
         const task = await scheduler.arm(convId, {
-          projectId: resolveProjectId(data),
+          projectId: resolveProjectId(data, convId),
           title: data.title || '',
           modelName: data.modelName || activeModelByConv.get(convId) || '',
           quotaGroup: data.quotaGroup || '',
@@ -266,6 +401,43 @@ export function createSidecarRuntime(options = {}) {
         const res = scheduler.clearQueue('queue_cleared');
         void chatInjector?.tick?.();
         return { ok: true, ...res };
+      },
+
+      '/api/conversations': async (data = {}) => {
+        await quotaTracker.getSnapshot(false).catch(() => null);
+        return discovery.discoverConversations({
+          limit: data.limit,
+          projectId: data.projectId !== undefined ? String(data.projectId || '') : '',
+          onlyQuotaLimited: Boolean(data.onlyQuotaLimited),
+          includeArchived: Boolean(data.includeArchived),
+        });
+      },
+
+      '/api/arm-all-limited': async (data = {}) => {
+        await quotaTracker.getSnapshot(false).catch(() => null);
+        const res = await discovery.armAllQuotaLimited({
+          projectId: data.projectId !== undefined ? String(data.projectId || '') : '',
+          resumePrompt: data.resumePrompt,
+          loopMode: data.loopMode,
+          maxCycles: data.maxCycles,
+          skipAlreadyArmed: data.skipAlreadyArmed !== false,
+          limit: data.limit,
+        });
+        void chatInjector?.tick?.();
+        return res;
+      },
+
+      '/api/arm-batch': async (data = {}) => {
+        await quotaTracker.getSnapshot(false).catch(() => null);
+        const res = await discovery.armBatch(Array.isArray(data.conversationIds) ? data.conversationIds : [], {
+          projectId: data.projectId !== undefined ? String(data.projectId || '') : '',
+          resumePrompt: data.resumePrompt,
+          loopMode: data.loopMode,
+          maxCycles: data.maxCycles,
+          skipAlreadyArmed: data.skipAlreadyArmed !== false,
+        });
+        void chatInjector?.tick?.();
+        return res;
       },
 
       '/api/clear-history': () => {
@@ -466,6 +638,7 @@ export function createSidecarRuntime(options = {}) {
       productRoots,
       env,
       buildPaneViewState,
+      buildGlobalState,
       onUserAction: handleUserAction,
       onPaneQuotaSignal: handlePaneQuotaSignal,
       onRendererQuota: groups => quotaTracker.observeRendererQuota(groups),
@@ -516,7 +689,9 @@ export function createSidecarRuntime(options = {}) {
     quotaTracker,
     conversationReader,
     scheduler,
+    discovery,
     wakeLock,
+    buildGlobalState,
     handleUserAction,
     startPanel,
     startControlServer,

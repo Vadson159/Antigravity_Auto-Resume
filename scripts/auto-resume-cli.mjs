@@ -8,11 +8,11 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loopbackFetch } from '../sidecars/quota_auto_resume/loopback_fetch.mjs';
 import { isConversationId } from '../sidecars/quota_auto_resume/host_bridge.mjs';
-import { createSettingsStore, getStateDir } from '../sidecars/quota_auto_resume/settings.mjs';
+import { createSettingsStore, getStateDir, maskSettingsSecrets } from '../sidecars/quota_auto_resume/settings.mjs';
 import { saveHandoffCheckpoint } from '../sidecars/quota_auto_resume/state_store.mjs';
 import { formatCountdown, formatDurationShort } from '../sidecars/quota_auto_resume/widget_shared.mjs';
 
-const BOOLEAN_FLAGS = new Set(['json', 'help']);
+const BOOLEAN_FLAGS = new Set(['json', 'help', 'limited']);
 const MULTI_FLAGS = new Set(['workspace', 'file']);
 
 export function parseArgv(argv = []) {
@@ -169,6 +169,8 @@ export async function runCli(argv = [], { env = process.env, fetchImpl = loopbac
       'Commands:',
       '  status [--conversation <id>] [--json]                 Show timers, burn rates, queue & status',
       '  list [--json]                                         List armed conversations in priority order',
+      '  conversations [--limited] [--limit N] [--json]        Discover recent & quota-limited conversations',
+      '  arm-all-limited [--prompt "..."] [--loop ...]         Queue all discovered quota-limited conversations',
       '  arm <conversationId> [--prompt "..."] [--group "..."] Arm conversation for auto-resume',
       '      [--loop once|until_done] [--max-cycles N] [--at HH:MM | --in <min>] [--model "..."] [--workspace <path>]',
       '  disarm <conversationId>                               Cancel auto-resume for conversation',
@@ -192,10 +194,13 @@ export async function runCli(argv = [], { env = process.env, fetchImpl = loopbac
     const convId = typeof flags.conversation === 'string' ? flags.conversation : (args[0] || '');
     const res = await call('/api/overview', convId ? { conversationId: convId } : {});
     if (res.connected && res.ok) {
-      const data = command === 'list' ? { armedTasks: res.data.armedTasks || [] } : res.data;
+      const safeOverview = res.data?.settings
+        ? { ...res.data, settings: maskSettingsSecrets(res.data.settings) }
+        : res.data;
+      const data = command === 'list' ? { armedTasks: safeOverview.armedTasks || [] } : safeOverview;
       return {
         exitCode: 0,
-        output: asJson ? JSON.stringify(data, null, 2) : formatHumanStatus(res.data),
+        output: asJson ? JSON.stringify(data, null, 2) : formatHumanStatus(safeOverview),
         data,
       };
     }
@@ -210,7 +215,7 @@ export async function runCli(argv = [], { env = process.env, fetchImpl = loopbac
     const overview = {
       offline: true,
       nowMs: Date.now(),
-      settings: offline.settings,
+      settings: maskSettingsSecrets(offline.settings),
       quotaGroups: [],
       armedTasks,
       history: offline.state.history || [],
@@ -221,6 +226,52 @@ export async function runCli(argv = [], { env = process.env, fetchImpl = loopbac
       exitCode: 0,
       output: asJson ? JSON.stringify(data, null, 2) : formatHumanStatus(overview),
       data,
+    };
+  }
+
+  if (command === 'conversations') {
+    const payload = {
+      ...(flags.limit !== undefined ? { limit: Number(flags.limit) } : {}),
+      ...(typeof flags.project === 'string' ? { projectId: flags.project } : {}),
+      ...(flags.limited ? { onlyQuotaLimited: true } : {}),
+    };
+    const res = await call('/api/conversations', payload);
+    if (!res.connected) {
+      return { exitCode: 1, output: JSON.stringify({ ok: false, error: 'Auto-Resume sidecar is not running.' }) };
+    }
+    const items = Array.isArray(res.data?.conversations) ? res.data.conversations : [];
+    const lines = [
+      `Recent conversations (${items.length}, quota-limited: ${res.data?.quotaLimitedCount || 0}):`,
+      ...items.map((c, i) => {
+        const tag = c.hasQuotaError ? ' [QUOTA LIMIT]' : '';
+        const armedTag = c.isArmed ? ' [QUEUED]' : '';
+        return `  ${i + 1}. ${c.title || c.conversationId}${tag}${armedTag} (${c.conversationId})`;
+      }),
+    ];
+    return {
+      exitCode: res.ok ? 0 : 1,
+      output: asJson ? JSON.stringify(res.data, null, 2) : lines.join('\n'),
+      data: res.data,
+    };
+  }
+
+  if (command === 'arm-all-limited') {
+    const payload = {
+      ...(typeof flags.project === 'string' ? { projectId: flags.project } : {}),
+      ...(typeof flags.prompt === 'string' ? { resumePrompt: flags.prompt } : {}),
+      ...(typeof flags.loop === 'string' ? { loopMode: flags.loop } : {}),
+      ...(flags['max-cycles'] !== undefined ? { maxCycles: Number(flags['max-cycles']) } : {}),
+    };
+    const res = await call('/api/arm-all-limited', payload);
+    if (!res.connected) {
+      return { exitCode: 1, output: JSON.stringify({ ok: false, error: 'Auto-Resume sidecar is not running.' }) };
+    }
+    return {
+      exitCode: res.ok ? 0 : 1,
+      output: asJson
+        ? JSON.stringify(res.data, null, 2)
+        : `Armed ${res.data?.armedCount || 0} quota-limited conversation(s) (skipped ${res.data?.skippedCount || 0}).`,
+      data: res.data,
     };
   }
 
@@ -439,16 +490,18 @@ export async function runCli(argv = [], { env = process.env, fetchImpl = loopbac
       const patch = { [key]: val };
       const res = await call('/api/settings', patch);
       if (res.connected && res.ok) {
-        return { exitCode: 0, output: JSON.stringify(res.data, null, 2), data: res.data };
+        const masked = maskSettingsSecrets(res.data);
+        return { exitCode: 0, output: JSON.stringify(masked, null, 2), data: masked };
       }
-      const updated = createSettingsStore({ env }).update(patch);
+      const updated = maskSettingsSecrets(createSettingsStore({ env }).update(patch));
       return { exitCode: 0, output: JSON.stringify(updated, null, 2), data: updated };
     }
     const res = await call('/api/settings', {});
     if (res.connected && res.ok) {
-      return { exitCode: 0, output: JSON.stringify(res.data, null, 2), data: res.data };
+      const masked = maskSettingsSecrets(res.data);
+      return { exitCode: 0, output: JSON.stringify(masked, null, 2), data: masked };
     }
-    const current = createSettingsStore({ env }).read();
+    const current = maskSettingsSecrets(createSettingsStore({ env }).read());
     return { exitCode: 0, output: JSON.stringify(current, null, 2), data: current };
   }
 

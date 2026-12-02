@@ -122,7 +122,16 @@ export function startChatInjector(options = {}) {
 
   const connect = async target => {
     const ws = new WebSocket(target.webSocketDebuggerUrl);
-    const entry = { ws, pending: new Map(), nextId: 1, context: null, frameId: null, origin: new URL(target.url).origin, lastPushJson: '' };
+    const entry = {
+      ws,
+      pending: new Map(),
+      nextId: 1,
+      context: null,
+      frameId: null,
+      origin: new URL(target.url).origin,
+      lastPushJson: '',
+      lastGlobalPushJson: '',
+    };
     await new Promise((resolve, reject) => {
       const fail = msg => { clearTimeout(timer); retire(entry, target.id); reject(new Error(msg)); };
       const timer = setTimeout(() => fail('ws timeout'), 3000);
@@ -138,6 +147,7 @@ export function startChatInjector(options = {}) {
           if (ctx.auxData?.isDefault && ctx.auxData.frameId === entry.frameId) {
             entry.context = ctx.origin === entry.origin ? ctx.uniqueId : null;
             entry.lastPushJson = '';
+            entry.lastGlobalPushJson = '';
           }
         } else if (
           msg.method === 'Runtime.executionContextsCleared' ||
@@ -224,6 +234,7 @@ export function startChatInjector(options = {}) {
             if (installed === 'superseded') return await stop();
             if (!installed || stopped) continue;
             entry.lastPushJson = '';
+            entry.lastGlobalPushJson = '';
             state = await run(`globalThis.__agyQuotaAutoResume?.readState(${owner})??null`);
             if (state === undefined || stopped) continue;
           }
@@ -247,6 +258,7 @@ export function startChatInjector(options = {}) {
               await run(`globalThis.__agyQuotaAutoResume?.ackActions(${owner},${maxId})??false`);
             }
             entry.lastPushJson = '';
+            entry.lastGlobalPushJson = '';
           }
 
           // Feed observed DOM/fiber quota errors into the scheduler and build per-pane UI state.
@@ -264,6 +276,21 @@ export function startChatInjector(options = {}) {
           if (pushJson !== entry.lastPushJson) {
             const ok = await run(`globalThis.__agyQuotaAutoResume?.applyStates(${owner},${pushJson})??false`);
             if (ok) entry.lastPushJson = pushJson;
+          }
+
+          // Push global launcher badge state (and full overview when the slide-over drawer is open).
+          if (typeof options.buildGlobalState === 'function') {
+            const globalState = await options.buildGlobalState({
+              drawerOpen: Boolean(state.drawerOpen),
+              activeConversationId: String(state.activeConversationId || ''),
+            });
+            if (globalState) {
+              const globalJson = JSON.stringify(globalState);
+              if (globalJson !== entry.lastGlobalPushJson) {
+                const ok = await run(`globalThis.__agyQuotaAutoResume?.applyGlobalState(${owner},${globalJson})??false`);
+                if (ok) entry.lastGlobalPushJson = globalJson;
+              }
+            }
           }
           lastLogMsg = '';
         } catch (err) {

@@ -11,7 +11,7 @@ import { buildWidgetSharedScript } from './widget_shared.mjs';
 import { buildPromptExpanderScript } from './prompt_expander.mjs';
 import { serializeSidebarDictScript } from './ui/i18n.mjs';
 
-export const UI_VERSION = 9;
+export const UI_VERSION = 11;
 
 const UI_DIR = join(dirname(fileURLToPath(import.meta.url)), 'ui');
 

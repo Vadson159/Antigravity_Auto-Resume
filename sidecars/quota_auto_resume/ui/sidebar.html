@@ -14,7 +14,7 @@
     <header class="topbar">
       <div class="brand">
         <span class="brand-icon">{{LOGO_SVG}}</span>
-        <span>Auto-Resume</span>
+        <span class="brand-name">Auto-Resume</span>
       </div>
       <div class="topbar-right">
         <span class="status-pill accent" id="wakelock-pill" hidden>
@@ -26,96 +26,117 @@
         <span class="status-pill warn" id="quiet-pill" hidden>
           <span id="quiet-pill-text">Quiet</span>
         </span>
-        <span class="status-pill" id="cdp-pill">
+        <span class="status-pill subtle" id="cdp-pill">
           <span class="status-dot" id="cdp-dot"></span>
           <span id="cdp-label">Live</span>
         </span>
         <button type="button" class="icon-btn" id="btn-refresh-top" title="Refresh timers" aria-label="Refresh timers">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>
           </svg>
         </button>
       </div>
     </header>
 
-    <div class="tabs" role="tablist">
-      <button type="button" class="tab-btn active" data-tab="main" id="tab-main">
+    <nav class="tabs" role="tablist">
+      <button type="button" class="tab-btn active" data-tab="main" id="tab-main" role="tab" aria-selected="true">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
         <span data-i18n="tabMain">Monitor</span>
         <span class="tab-count" id="tab-armed-badge" hidden>0</span>
       </button>
-      <button type="button" class="tab-btn" data-tab="settings" id="tab-settings">
+      <button type="button" class="tab-btn" data-tab="chats" id="tab-chats" role="tab" aria-selected="false">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+        <span data-i18n="tabChats">Chats</span>
+        <span class="tab-count danger" id="tab-limited-badge" hidden>0</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="widget" id="tab-widget" role="tab" aria-selected="false">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2"/><line x1="8" y1="20" x2="16" y2="20"/></svg>
+        <span data-i18n="tabWidget">Widget</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="settings" id="tab-settings" role="tab" aria-selected="false">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         <span data-i18n="tabSettings">Settings</span>
       </button>
-    </div>
+    </nav>
 
-    <!-- MONITOR TAB -->
-    <div id="view-main">
+    <!-- 1. MONITOR TAB -->
+    <div id="view-main" class="view-stack">
       <div class="notice" id="cdp-notice" hidden>
         <div class="notice-title" data-i18n="cdpOffTitle">Inline chat checkbox paused</div>
         <div data-i18n="cdpOffBody">Auto-resume and 5h/weekly timers still work here. To also display the checkbox directly inside chat quota-limit messages, launch Antigravity with:</div>
         <div><code>--remote-debugging-port=0 --remote-debugging-address=127.0.0.1</code></div>
       </div>
 
-      <section class="card">
-        <div class="card-head">
-          <span class="card-title">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-            <span data-i18n="currentChat">Current conversation</span>
-          </span>
-          <span class="model-tag" id="active-model" hidden></span>
+      <!-- Current Conversation -->
+      <section class="surface conv-surface">
+        <div id="no-conv" class="empty-strip">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span data-i18n="noConv">Open a conversation to arm auto-resume.</span>
         </div>
 
-        <div id="no-conv" class="empty" data-i18n="noConv">Open a conversation to arm auto-resume.</div>
         <div id="conv-card" class="hero-box" hidden>
           <div class="hero-top">
             <label class="hero-check">
               <input type="checkbox" class="custom-check" id="active-checkbox" />
               <span>Auto resume task after quota refresh</span>
             </label>
-            <span id="active-countdown" class="countdown-pill" hidden></span>
+            <div class="hero-badges">
+              <span class="model-tag" id="active-model" hidden></span>
+              <span id="active-countdown" class="countdown-pill" hidden></span>
+            </div>
           </div>
           <div id="active-status" class="hero-sub"></div>
           <div id="active-git-warn" class="hero-warn" hidden>
             <span id="active-git-warn-text"></span>
             <button type="button" class="btn sm warn" id="btn-active-unpause" data-i18n="unpauseBtn">Continue</button>
           </div>
-          <div class="hero-actions" id="active-actions" hidden>
-            <button type="button" class="btn sm" id="btn-active-loop">1×</button>
-            <button type="button" class="btn primary sm" id="btn-resume-now" data-i18n="resumeNow">Resume now</button>
+          <div class="hero-footer">
+            <div class="hero-actions" id="active-actions" hidden>
+              <button type="button" class="btn sm" id="btn-active-loop">1×</button>
+              <button type="button" class="btn primary sm" id="btn-resume-now" data-i18n="resumeNow">Resume now</button>
+            </div>
+            <button type="button" class="btn xs ghost" id="btn-toggle-schedule">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+              <span data-i18n="scheduleToggle">Schedule</span>
+            </button>
           </div>
-          <div class="hero-schedule" id="active-schedule-row">
+          <div class="hero-schedule" id="active-schedule-row" hidden>
             <span class="hero-schedule-label" data-i18n="scheduleLabel">Schedule:</span>
             <input type="time" class="time-input" id="active-schedule-time" />
             <button type="button" class="btn xs" id="btn-schedule-at" data-i18n="scheduleAtBtn">Run at</button>
             <button type="button" class="btn xs" id="btn-schedule-15m" data-i18n="snooze15m">+15m</button>
             <button type="button" class="btn xs" id="btn-schedule-1h" data-i18n="snooze1h">+1h</button>
-            <button type="button" class="btn xs" id="btn-schedule-clear" hidden data-i18n="scheduleClear">Clear timer</button>
+            <button type="button" class="btn xs danger" id="btn-schedule-clear" hidden data-i18n="scheduleClear">Clear timer</button>
           </div>
         </div>
       </section>
 
-      <section class="card">
-        <div class="card-head">
-          <span class="card-title">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
-            <span data-i18n="quotaTimers">Quota timers (5h &amp; Weekly)</span>
-          </span>
-          <span class="card-meta" id="quota-updated"></span>
+      <!-- Quota Timers -->
+      <section class="section">
+        <div class="section-head">
+          <span class="section-title" data-i18n="quotaTimers">Quota timers (5h &amp; Weekly)</span>
+          <div class="section-actions">
+            <span class="meta-text" id="quota-updated"></span>
+            <button type="button" class="btn xs ghost" id="btn-toggle-charts" title="Toggle 24h usage charts">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 17 9 11 13 15 21 7"/></svg>
+              <span data-i18n="toggleCharts">24h</span>
+            </button>
+          </div>
         </div>
         <div id="quota-list" class="empty" data-i18n="loadingQuota">Loading quota timers…</div>
       </section>
 
-      <section class="card">
-        <div class="card-head">
-          <span class="card-title">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
-            <span data-i18n="armedQueue">Armed conversations</span>
-          </span>
-          <div class="card-head-actions">
+      <!-- Armed Queue -->
+      <section class="section">
+        <div class="section-head">
+          <div class="section-title-group">
+            <span class="section-title" data-i18n="armedQueue">Armed conversations</span>
+            <span class="count-pill" id="armed-count">0</span>
+            <span class="badge muted" id="queue-mode-badge" hidden data-i18n="queueSequentialBadge">1 by 1</span>
+          </div>
+          <div class="section-actions">
             <button type="button" class="btn xs" id="btn-pause-all" hidden data-i18n="pauseAll">Pause all</button>
             <button type="button" class="btn xs danger" id="btn-clear-queue" hidden data-i18n="clearQueue">Clear queue</button>
-            <span class="badge muted" id="queue-mode-badge" hidden data-i18n="queueSequentialBadge">1 by 1</span>
-            <span class="card-meta" id="armed-count">0</span>
           </div>
         </div>
         <div id="armed-list" class="empty" data-i18n="noArmed">No conversations waiting for quota refresh.</div>
@@ -124,7 +145,7 @@
         <div id="task-editor-box" class="task-editor" hidden>
           <div class="task-editor-head">
             <span id="edit-task-title">Edit task</span>
-            <button type="button" class="btn sm" id="btn-edit-close">✕</button>
+            <button type="button" class="icon-btn sm" id="btn-edit-close" aria-label="Close">✕</button>
           </div>
           <div class="editor-grid">
             <div class="field-col">
@@ -133,7 +154,7 @@
             </div>
             <div class="field-col">
               <span class="field-label" data-i18n="editLoopMode">Loop mode</span>
-              <div class="inline-controls" style="justify-content:flex-start;">
+              <div class="inline-controls start">
                 <div class="seg-group" id="edit-loop-picker">
                   <button type="button" class="seg-opt" data-eloop="once">1×</button>
                   <button type="button" class="seg-opt" data-eloop="until_done">∞</button>
@@ -146,7 +167,7 @@
             </div>
             <div class="field-col">
               <label class="field-label" for="edit-task-schedule-time" data-i18n="editScheduleTime">Scheduled time (HH:MM)</label>
-              <div class="inline-controls" style="justify-content:flex-start;">
+              <div class="inline-controls start">
                 <input type="time" class="time-input" id="edit-task-schedule-time" />
                 <button type="button" class="btn xs" id="btn-edit-clear-schedule" data-i18n="wClear">Clear</button>
               </div>
@@ -182,274 +203,56 @@
           </div>
         </div>
       </section>
+    </div>
 
-      <section class="card">
-        <div class="card-head">
-          <span class="card-title">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-            <span data-i18n="recentHistory">Recent activity</span>
-          </span>
-          <button type="button" class="btn sm" id="btn-clear-history" hidden data-i18n="clearHistory">Clear</button>
+    <!-- 2. CHATS & ACTIVITY TAB -->
+    <div id="view-chats" class="view-stack" hidden>
+      <section class="section">
+        <div class="section-head">
+          <span class="section-title" data-i18n="recentChatsTitle">Recent conversations</span>
+          <div class="section-actions">
+            <button type="button" class="btn xs primary" id="btn-arm-all-limited" hidden></button>
+            <button type="button" class="btn xs" id="btn-arm-selected" hidden></button>
+            <button type="button" class="icon-btn sm" id="btn-refresh-convs" title="Refresh conversations" aria-label="Refresh conversations">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div class="conv-toolbar">
+          <div class="seg-group" id="conv-filter-picker">
+            <button type="button" class="seg-opt active" data-cfilter="all" data-i18n="convFilterAll">All</button>
+            <button type="button" class="seg-opt" data-cfilter="limited" id="btn-cfilter-limited">
+              <span data-i18n="convFilterLimited">Quota-limited</span>
+              <span class="tab-count danger" id="conv-limited-count" hidden>0</span>
+            </button>
+          </div>
+          <span class="save-feedback" id="conv-bulk-feedback" hidden></span>
+        </div>
+        <div id="recent-conv-list" class="empty">Loading recent conversations…</div>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <span class="section-title" data-i18n="recentHistory">Recent activity</span>
+          <div class="section-actions">
+            <button type="button" class="btn xs ghost" id="btn-clear-history" hidden data-i18n="clearHistory">Clear</button>
+          </div>
         </div>
         <div id="history-stats" class="history-stats" hidden></div>
         <div id="history-list" class="empty" data-i18n="noHistory">No auto-resume events yet.</div>
       </section>
     </div>
 
-    <!-- SETTINGS TAB -->
-    <div id="view-settings" hidden>
-      <section class="card">
-        <div class="card-head">
-          <span class="card-title">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-            <span data-i18n="secAutomation">Automation &amp; Queue</span>
-          </span>
-        </div>
-        <div class="setting-list">
-          <div class="setting-item">
-            <div class="setting-info">
-              <div class="setting-name" data-i18n="setAutoArm">Auto-arm on quota limit</div>
-              <div class="setting-desc" data-i18n="setAutoArmDesc">Automatically enable auto-resume whenever a task hits quota</div>
-            </div>
-            <label class="switch">
-              <input type="checkbox" id="set-autoArmByDefault" />
-              <span class="switch-track"></span>
-            </label>
-          </div>
-          <div class="setting-item" id="row-autoArmScope">
-            <div class="setting-info">
-              <div class="setting-name" data-i18n="setAutoArmScope">Auto-arm window rule</div>
-              <div class="setting-desc" data-i18n="setAutoArmScopeDesc">Choose whether auto-arm triggers on both 5h &amp; weekly limits or 5h only</div>
-            </div>
-            <div class="seg-group" id="auto-arm-scope-picker">
-              <button type="button" class="seg-opt" data-armscope="all" data-i18n="scopeAll">5h + Weekly</button>
-              <button type="button" class="seg-opt" data-armscope="5h_only" data-i18n="scope5hOnly">5h only</button>
-            </div>
-          </div>
-          <div class="setting-item">
-            <div class="setting-info">
-              <div class="setting-name" data-i18n="setVerify">Verify quota &gt; 0% before resuming</div>
-              <div class="setting-desc" data-i18n="setVerifyDesc">Confirms the server bucket actually refreshed before sending</div>
-            </div>
-            <label class="switch">
-              <input type="checkbox" id="set-verifyQuotaBeforeResume" />
-              <span class="switch-track"></span>
-            </label>
-          </div>
-          <div class="setting-item">
-            <div class="setting-info">
-              <div class="setting-name" data-i18n="setQueueMode">Queue execution mode</div>
-              <div class="setting-desc" data-i18n="setQueueModeDesc">Run ready tasks simultaneously or strictly one-by-one in priority order</div>
-            </div>
-            <div class="seg-group" id="queue-mode-picker">
-              <button type="button" class="seg-opt" data-qmode="parallel" data-i18n="qParallel">Parallel</button>
-              <button type="button" class="seg-opt" data-qmode="sequential" data-i18n="qSequential">1 by 1</button>
-            </div>
-          </div>
-          <div class="setting-item" id="row-seq-options">
-            <div class="setting-info">
-              <div class="setting-name" data-i18n="setSeqRules">Sequential pacing</div>
-              <div class="setting-desc" data-i18n="setSeqRulesDesc">Wait for previous chat to become idle and pause N seconds between launches</div>
-            </div>
-            <div class="inline-controls">
-              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--qar-fg-2);cursor:pointer;">
-                <input type="checkbox" id="set-queueWaitForIdle" />
-                <span data-i18n="waitIdle">Wait idle</span>
-              </label>
-              <label class="num-input-wrap">
-                <input type="number" min="0" max="600" class="num-input" id="set-queueStaggerSec" />
-                <span>s</span>
-              </label>
-            </div>
-          </div>
-          <div class="setting-item">
-            <div class="setting-info">
-              <div class="setting-name" data-i18n="setDefaultLoop">Default loop mode</div>
-              <div class="setting-desc" data-i18n="setDefaultLoopDesc">Resume once (1×) or re-arm in standby until done (∞ up to cycle limit)</div>
-            </div>
-            <div class="inline-controls">
-              <div class="seg-group" id="default-loop-picker">
-                <button type="button" class="seg-opt" data-dloop="once">1×</button>
-                <button type="button" class="seg-opt" data-dloop="until_done">∞</button>
-              </div>
-              <label class="num-input-wrap">
-                <input type="number" min="1" max="20" class="num-input" id="set-defaultMaxCycles" />
-                <span data-i18n="cyclesUnit">cycles</span>
-              </label>
-            </div>
-          </div>
-          <div class="setting-item">
-            <div class="setting-info">
-              <div class="setting-name" data-i18n="setQuietHours">Quiet hours</div>
-              <div class="setting-desc" data-i18n="setQuietHoursDesc">Hold automatic resumes during blocked local hours</div>
-            </div>
-            <div class="inline-controls">
-              <div class="inline-controls" id="row-quiet-times">
-                <input type="time" class="time-input" id="set-quietHoursStart" />
-                <span>–</span>
-                <input type="time" class="time-input" id="set-quietHoursEnd" />
-              </div>
-              <label class="switch">
-                <input type="checkbox" id="set-quietHoursEnabled" />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-          </div>
-          <div class="setting-item">
-            <div class="setting-info">
-              <div class="setting-name" data-i18n="setGitGuard">Git / Branch Guard</div>
-              <div class="setting-desc" data-i18n="setGitGuardDesc">Pause with a warning if git branch changed or new commits appeared while waiting</div>
-            </div>
-            <label class="switch">
-              <input type="checkbox" id="set-gitGuardEnabled" />
-              <span class="switch-track"></span>
-            </label>
-          </div>
-          <div class="setting-item">
-            <div class="setting-info">
-              <div class="setting-name" data-i18n="setKeepAwake">Keep OS awake for 5h tasks</div>
-              <div class="setting-desc" data-i18n="setKeepAwakeDesc">Hold an OS wake lock while an active 5-hour quota task is waiting</div>
-            </div>
-            <label class="switch">
-              <input type="checkbox" id="set-keepAwakeOn5h" />
-              <span class="switch-track"></span>
-            </label>
-          </div>
-          <div class="setting-item sub-toggle-row" id="row-keepAwakeAcOnly">
-            <div class="setting-info">
-              <div class="setting-name" data-i18n="setKeepAwakeAcOnly">Only on AC power</div>
-              <div class="setting-desc" data-i18n="setKeepAwakeAcOnlyDesc">Release wake lock automatically when unplugged on laptop battery</div>
-            </div>
-            <label class="switch">
-              <input type="checkbox" id="set-keepAwakeAcOnly" />
-              <span class="switch-track"></span>
-            </label>
-          </div>
-          <div class="setting-item">
-            <div class="setting-info">
-              <div class="setting-name" data-i18n="setLowWarn">Low-quota early warning</div>
-              <div class="setting-desc" data-i18n="setLowWarnDesc">Alert before hitting 0% when remaining quota drops below threshold</div>
-            </div>
-            <div class="inline-controls">
-              <label class="num-input-wrap" id="row-low-warn-pct">
-                <input type="number" min="5" max="50" class="num-input" id="set-lowQuotaWarningPct" />
-                <span>%</span>
-              </label>
-              <label class="switch">
-                <input type="checkbox" id="set-lowQuotaWarningEnabled" />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-          </div>
-          <div class="setting-item">
-            <div class="setting-info">
-              <div class="setting-name" data-i18n="setGracefulCheckpoint">Graceful Checkpoint (PreInvocation)</div>
-              <div class="setting-desc" data-i18n="setGracefulCheckpointDesc">Quietly prompt the agent to wrap up its current edit &amp; leave a handoff note right before 0% quota</div>
-            </div>
-            <div class="inline-controls">
-              <div class="inline-controls" id="row-checkpoint-thresholds">
-                <label class="num-input-wrap">
-                  <span>≤</span>
-                  <input type="number" min="1" max="25" class="num-input" id="set-gracefulCheckpointPct" />
-                  <span>%</span>
-                </label>
-                <label class="num-input-wrap">
-                  <span>ETA ≤</span>
-                  <input type="number" min="1" max="30" class="num-input" id="set-gracefulCheckpointEtaMin" />
-                  <span data-i18n="minUnit">m</span>
-                </label>
-              </div>
-              <label class="switch">
-                <input type="checkbox" id="set-gracefulCheckpointEnabled" />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="card">
-        <div class="card-head">
-          <span class="card-title">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
-            <span data-i18n="secNotifications">Notifications &amp; Webhooks</span>
-          </span>
-          <div class="card-head-actions">
-            <span class="save-feedback" id="test-notify-status" hidden></span>
-            <button type="button" class="btn sm" id="btn-test-notify" data-i18n="testNotify">Test notification</button>
-          </div>
-        </div>
-        <div class="setting-list">
-          <div class="setting-item">
-            <div class="setting-info">
-              <div class="setting-name" data-i18n="setNotify">Desktop notifications</div>
-              <div class="setting-desc" data-i18n="setNotifyDesc">Native OS toast when tasks resume, complete, pause, fail, or quota runs low</div>
-            </div>
-            <label class="switch">
-              <input type="checkbox" id="set-notifyOnResume" />
-              <span class="switch-track"></span>
-            </label>
-          </div>
-          <div class="setting-item">
-            <div class="setting-info">
-              <div class="setting-name" data-i18n="setWebhook">External webhook channel</div>
-              <div class="setting-desc" data-i18n="setWebhookDesc">Send alerts to Telegram, Discord, Slack, ntfy, or a custom webhook</div>
-            </div>
-            <label class="switch">
-              <input type="checkbox" id="set-webhookEnabled" />
-              <span class="switch-track"></span>
-            </label>
-          </div>
-        </div>
-        <div class="webhook-box" id="webhook-config-box">
-          <div class="editor-grid">
-            <div class="field-col">
-              <label class="field-label" for="set-webhookType" data-i18n="webhookProvider">Provider</label>
-              <select id="set-webhookType" class="select-input">
-                <option value="auto">Auto-detect</option>
-                <option value="telegram">Telegram Bot API</option>
-                <option value="discord">Discord Webhook</option>
-                <option value="slack">Slack Incoming Webhook</option>
-                <option value="ntfy">ntfy</option>
-                <option value="generic">Generic JSON</option>
-              </select>
-            </div>
-            <div class="field-col" id="row-telegram-chatid" hidden>
-              <label class="field-label" for="set-webhookTelegramChatId" data-i18n="telegramChatId">Telegram chat_id</label>
-              <input type="text" class="text-input" id="set-webhookTelegramChatId" placeholder="123456789" />
-            </div>
-          </div>
-          <div class="field-col">
-            <label class="field-label" for="set-webhookUrl" data-i18n="webhookUrl">Webhook URL</label>
-            <div class="text-input-row" style="margin-top:0;">
-              <input type="url" class="text-input" id="set-webhookUrl" placeholder="https://ntfy.sh/my-topic" />
-              <button type="button" class="btn sm primary" id="btn-save-webhook" data-i18n="wSave">Save</button>
-            </div>
-          </div>
-          <div class="field-col">
-            <span class="field-label" data-i18n="webhookEventsLabel">Events to deliver</span>
-            <div class="webhook-events-grid" id="webhook-events-grid">
-              <label class="wh-ev-check"><input type="checkbox" data-whevent="resumed" /> <span data-i18n="whEvResumed">Resumed</span></label>
-              <label class="wh-ev-check"><input type="checkbox" data-whevent="completed" /> <span data-i18n="whEvCompleted">Completed</span></label>
-              <label class="wh-ev-check"><input type="checkbox" data-whevent="failed" /> <span data-i18n="whEvFailed">Failed</span></label>
-              <label class="wh-ev-check"><input type="checkbox" data-whevent="low_quota" /> <span data-i18n="whEvLowQuota">Low quota</span></label>
-              <label class="wh-ev-check"><input type="checkbox" data-whevent="git_guard_paused" /> <span data-i18n="whEvGitGuard">Git Guard</span></label>
-              <label class="wh-ev-check"><input type="checkbox" data-whevent="armed" /> <span data-i18n="whEvArmed">Armed</span></label>
-            </div>
-          </div>
-          <span class="save-feedback" id="webhook-saved" hidden data-i18n="saved">✓ Saved</span>
-        </div>
-      </section>
-
-      <section class="card">
-        <div class="card-head">
-          <span class="card-title">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2"/><line x1="8" y1="20" x2="16" y2="20"/></svg>
-            <span data-i18n="secChatUi">Custom Chat Window</span>
-          </span>
-          <div class="card-head-actions">
-            <button type="button" class="btn sm" id="btn-theme-json" data-i18n="wJsonBtn">JSON</button>
-            <button type="button" class="btn sm" id="btn-reset-widget" data-i18n="wReset">↺ Reset</button>
+    <!-- 3. WIDGET STUDIO TAB -->
+    <div id="view-widget" class="view-stack" hidden>
+      <section class="surface">
+        <div class="surface-head">
+          <span class="surface-title" data-i18n="secChatUi">Custom Chat Window</span>
+          <div class="section-actions">
+            <button type="button" class="btn xs ghost" id="btn-theme-json" data-i18n="wJsonBtn">JSON</button>
+            <button type="button" class="btn xs ghost" id="btn-reset-widget" data-i18n="wReset">↺ Reset</button>
             <label class="switch" title="Show inline chat window">
               <input type="checkbox" id="set-showInlineCheckbox" />
               <span class="switch-track"></span>
@@ -458,21 +261,19 @@
         </div>
 
         <div class="studio-body" id="widget-studio">
-          <!-- Theme JSON Export / Import Box -->
           <div class="theme-json-box" id="theme-json-box" hidden>
             <div class="field-label" data-i18n="wJsonTitle">Export / Import widget theme JSON</div>
             <textarea id="theme-json-input" class="prompt-area mono" rows="3"></textarea>
-            <div class="preset-row" style="margin-top:0;">
+            <div class="preset-row tight">
               <span class="save-feedback" id="theme-json-status" hidden></span>
               <div class="inline-controls">
-                <button type="button" class="btn sm" id="btn-theme-copy" data-i18n="wJsonCopy">Copy</button>
-                <button type="button" class="btn sm primary" id="btn-theme-import" data-i18n="wJsonImport">Import</button>
-                <button type="button" class="btn sm" id="btn-theme-close">✕</button>
+                <button type="button" class="btn xs" id="btn-theme-copy" data-i18n="wJsonCopy">Copy</button>
+                <button type="button" class="btn xs primary" id="btn-theme-import" data-i18n="wJsonImport">Import</button>
+                <button type="button" class="btn xs ghost" id="btn-theme-close">✕</button>
               </div>
             </div>
           </div>
 
-          <!-- Interactive Live Preview -->
           <div class="preview-shell">
             <div class="preview-toolbar">
               <div class="preview-toolbar-left">
@@ -480,7 +281,7 @@
                 <span class="badge muted" id="w-preset-badge">Default</span>
               </div>
               <div class="preview-toolbar-right">
-                <button type="button" class="btn sm" id="btn-preview-armed"></button>
+                <button type="button" class="btn xs" id="btn-preview-armed"></button>
                 <div class="seg-group" id="preview-backdrop-picker">
                   <button type="button" class="seg-opt active" data-backdrop="theme" data-i18n="wBgTheme">Theme</button>
                   <button type="button" class="seg-opt" data-backdrop="oled">OLED</button>
@@ -516,7 +317,6 @@
             </div>
           </div>
 
-          <!-- Studio Sub-tabs -->
           <div class="subtabs" id="widget-subtabs" role="tablist">
             <button type="button" class="subtab-btn active" data-wtab="style" data-i18n="wTabStyle">Style</button>
             <button type="button" class="subtab-btn" data-wtab="size" data-i18n="wTabSize">Size</button>
@@ -524,7 +324,7 @@
             <button type="button" class="subtab-btn" data-wtab="display" data-i18n="wTabDisplay">Display</button>
           </div>
 
-          <!-- STYLE SUB-TAB -->
+          <!-- STYLE -->
           <div class="control-block" id="wpane-style">
             <div class="preset-grid" id="w-preset-grid">
               <button type="button" class="preset-card" data-wpreset="default">
@@ -566,7 +366,7 @@
             <div class="control-row">
               <span class="control-label" data-i18n="wBgColor">Background</span>
               <div class="swatch-strip" id="w-bg-swatches">
-                <button type="button" class="btn sm" data-wbg="" id="w-bg-auto" data-i18n="wAuto">Auto</button>
+                <button type="button" class="btn xs" data-wbg="" id="w-bg-auto" data-i18n="wAuto">Auto</button>
                 <button type="button" class="swatch-btn" data-wbg="#050507" style="background:#050507" title="OLED Black"></button>
                 <button type="button" class="swatch-btn" data-wbg="#0f172a" style="background:#0f172a" title="Deep Slate"></button>
                 <button type="button" class="swatch-btn" data-wbg="#18181b" style="background:#18181b" title="Zinc"></button>
@@ -606,7 +406,7 @@
             </div>
           </div>
 
-          <!-- SIZE & DENSITY SUB-TAB -->
+          <!-- SIZE -->
           <div class="control-block" id="wpane-size" hidden>
             <div class="setting-list">
               <div class="setting-item">
@@ -651,7 +451,7 @@
               </label>
             </div>
 
-            <div class="setting-item" id="row-w-align" style="border-top:1px solid var(--qar-border);padding-top:10px;">
+            <div class="setting-item setting-sub" id="row-w-align" hidden>
               <div class="setting-info">
                 <div class="setting-name" data-i18n="wAlign">Horizontal alignment</div>
                 <div class="setting-desc" data-i18n="wAlignDesc">Applies when max width is below 100%</div>
@@ -664,7 +464,7 @@
             </div>
           </div>
 
-          <!-- ELEMENTS SUB-TAB -->
+          <!-- ELEMENTS -->
           <div class="setting-list" id="wpane-elements" hidden>
             <div class="setting-item">
               <div class="setting-info">
@@ -676,7 +476,7 @@
                 <span class="switch-track"></span>
               </label>
             </div>
-            <div class="setting-item" id="row-w-pulse">
+            <div class="setting-item setting-sub" id="row-w-pulse">
               <div class="setting-info">
                 <div class="setting-name" data-i18n="wElPulse">Pulsing dot indicator</div>
                 <div class="setting-desc" data-i18n="wElPulseDesc">Animated dot inside the countdown pill</div>
@@ -728,7 +528,7 @@
             </div>
           </div>
 
-          <!-- DISPLAY & PLACEMENT SUB-TAB -->
+          <!-- DISPLAY -->
           <div class="setting-list" id="wpane-display" hidden>
             <div class="setting-item">
               <div class="setting-info">
@@ -762,7 +562,7 @@
                 <button type="button" class="seg-opt" data-wlang="ru">RU</button>
               </div>
             </div>
-            <div class="setting-item" style="flex-direction:column;align-items:stretch;gap:4px;">
+            <div class="setting-item stacked">
               <div class="setting-info">
                 <div class="setting-name" data-i18n="wCustomLabel">Custom checkbox label</div>
                 <div class="setting-desc" data-i18n="wCustomLabelDesc">Leave empty to use the default text</div>
@@ -776,15 +576,52 @@
           </div>
         </div>
       </section>
+    </div>
 
-      <section class="card">
-        <div class="card-head">
-          <span class="card-title">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-            <span data-i18n="secTiming">Timing &amp; Interface</span>
-          </span>
-        </div>
+    <!-- 4. SETTINGS TAB (Categorized & Progressive Disclosure) -->
+    <div id="view-settings" class="view-stack" hidden>
+      <div class="subtabs" id="settings-subtabs" role="tablist">
+        <button type="button" class="subtab-btn active" data-stab="general" data-i18n="setTabGeneral">General</button>
+        <button type="button" class="subtab-btn" data-stab="safety" data-i18n="setTabSafety">Queue &amp; Guards</button>
+        <button type="button" class="subtab-btn" data-stab="prompt" data-i18n="setTabPrompt">Prompt</button>
+        <button type="button" class="subtab-btn" data-stab="alerts" data-i18n="setTabAlerts">Alerts</button>
+      </div>
+
+      <!-- GENERAL -->
+      <section class="surface" id="spane-general">
         <div class="setting-list">
+          <div class="setting-item">
+            <div class="setting-info">
+              <div class="setting-name" data-i18n="setAutoArm">Auto-arm on quota limit</div>
+              <div class="setting-desc" data-i18n="setAutoArmDesc">Automatically enable auto-resume whenever a task hits quota</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="set-autoArmByDefault" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+          <div class="setting-item setting-sub" id="row-autoArmScope" hidden>
+            <div class="setting-info">
+              <div class="setting-name" data-i18n="setAutoArmScope">Auto-arm window rule</div>
+              <div class="setting-desc" data-i18n="setAutoArmScopeDesc">Choose whether auto-arm triggers on both 5h &amp; weekly limits or 5h only</div>
+            </div>
+            <div class="seg-group" id="auto-arm-scope-picker">
+              <button type="button" class="seg-opt" data-armscope="all" data-i18n="scopeAll">5h + Weekly</button>
+              <button type="button" class="seg-opt" data-armscope="5h_only" data-i18n="scope5hOnly">5h only</button>
+            </div>
+          </div>
+
+          <div class="setting-item">
+            <div class="setting-info">
+              <div class="setting-name" data-i18n="setVerify">Verify quota &gt; 0% before resuming</div>
+              <div class="setting-desc" data-i18n="setVerifyDesc">Confirms the server bucket actually refreshed before sending</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="set-verifyQuotaBeforeResume" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+
           <div class="setting-item">
             <div class="setting-info">
               <div class="setting-name" data-i18n="setBuffer">Post-reset safety buffer</div>
@@ -803,6 +640,35 @@
               </label>
             </div>
           </div>
+
+          <div class="setting-item">
+            <div class="setting-info">
+              <div class="setting-name" data-i18n="setDefaultLoop">Default loop mode</div>
+              <div class="setting-desc" data-i18n="setDefaultLoopDesc">Resume once (1×) or re-arm in standby until done (∞ up to cycle limit)</div>
+            </div>
+            <div class="inline-controls">
+              <div class="seg-group" id="default-loop-picker">
+                <button type="button" class="seg-opt" data-dloop="once">1×</button>
+                <button type="button" class="seg-opt" data-dloop="until_done">∞</button>
+              </div>
+              <label class="num-input-wrap" id="row-default-cycles" hidden>
+                <input type="number" min="1" max="20" class="num-input" id="set-defaultMaxCycles" />
+                <span data-i18n="cyclesUnit">cycles</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="setting-item">
+            <div class="setting-info">
+              <div class="setting-name" data-i18n="setSidebarButton">Left sidebar button</div>
+              <div class="setting-desc" data-i18n="setSidebarButtonDesc">Show an Auto-Resume launcher button under Customizations with live queue count</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="set-showSidebarButton" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+
           <div class="setting-item">
             <div class="setting-info">
               <div class="setting-name" data-i18n="setLang">Panel language</div>
@@ -817,33 +683,230 @@
         </div>
       </section>
 
-      <section class="card">
-        <div class="card-head">
-          <span class="card-title">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
-            <span data-i18n="setPrompt">Default resume prompt</span>
-          </span>
+      <!-- QUEUE & GUARDS -->
+      <section class="surface" id="spane-safety" hidden>
+        <div class="setting-list">
+          <div class="setting-item">
+            <div class="setting-info">
+              <div class="setting-name" data-i18n="setQueueMode">Queue execution mode</div>
+              <div class="setting-desc" data-i18n="setQueueModeDesc">Run ready tasks simultaneously or strictly one-by-one in priority order</div>
+            </div>
+            <div class="seg-group" id="queue-mode-picker">
+              <button type="button" class="seg-opt" data-qmode="parallel" data-i18n="qParallel">Parallel</button>
+              <button type="button" class="seg-opt" data-qmode="sequential" data-i18n="qSequential">1 by 1</button>
+            </div>
+          </div>
+          <div class="setting-item setting-sub" id="row-seq-options" hidden>
+            <div class="setting-info">
+              <div class="setting-name" data-i18n="setSeqRules">Sequential pacing</div>
+              <div class="setting-desc" data-i18n="setSeqRulesDesc">Wait for previous chat to become idle and pause N seconds between launches</div>
+            </div>
+            <div class="inline-controls">
+              <label class="check-inline">
+                <input type="checkbox" id="set-queueWaitForIdle" />
+                <span data-i18n="waitIdle">Wait idle</span>
+              </label>
+              <label class="num-input-wrap">
+                <input type="number" min="0" max="600" class="num-input" id="set-queueStaggerSec" />
+                <span>s</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="setting-item">
+            <div class="setting-info">
+              <div class="setting-name" data-i18n="setQuietHours">Quiet hours</div>
+              <div class="setting-desc" data-i18n="setQuietHoursDesc">Hold automatic resumes during blocked local hours</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="set-quietHoursEnabled" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+          <div class="setting-item setting-sub compact-sub" id="row-quiet-times" hidden>
+            <div class="inline-controls start">
+              <input type="time" class="time-input" id="set-quietHoursStart" />
+              <span class="meta-text">–</span>
+              <input type="time" class="time-input" id="set-quietHoursEnd" />
+            </div>
+          </div>
+
+          <div class="setting-item">
+            <div class="setting-info">
+              <div class="setting-name" data-i18n="setGitGuard">Git / Branch Guard</div>
+              <div class="setting-desc" data-i18n="setGitGuardDesc">Pause with a warning if git branch changed or new commits appeared while waiting</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="set-gitGuardEnabled" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+
+          <div class="setting-item">
+            <div class="setting-info">
+              <div class="setting-name" data-i18n="setKeepAwake">Keep OS awake for 5h tasks</div>
+              <div class="setting-desc" data-i18n="setKeepAwakeDesc">Hold an OS wake lock while an active 5-hour quota task is waiting</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="set-keepAwakeOn5h" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+          <div class="setting-item setting-sub" id="row-keepAwakeAcOnly" hidden>
+            <div class="setting-info">
+              <div class="setting-name" data-i18n="setKeepAwakeAcOnly">Only on AC power</div>
+              <div class="setting-desc" data-i18n="setKeepAwakeAcOnlyDesc">Release wake lock automatically when unplugged on laptop battery</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="set-keepAwakeAcOnly" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+
+          <div class="setting-item">
+            <div class="setting-info">
+              <div class="setting-name" data-i18n="setLowWarn">Low-quota early warning</div>
+              <div class="setting-desc" data-i18n="setLowWarnDesc">Alert before hitting 0% when remaining quota drops below threshold</div>
+            </div>
+            <div class="inline-controls">
+              <label class="num-input-wrap" id="row-low-warn-pct" hidden>
+                <input type="number" min="5" max="50" class="num-input" id="set-lowQuotaWarningPct" />
+                <span>%</span>
+              </label>
+              <label class="switch">
+                <input type="checkbox" id="set-lowQuotaWarningEnabled" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="setting-item">
+            <div class="setting-info">
+              <div class="setting-name" data-i18n="setGracefulCheckpoint">Graceful Checkpoint (PreInvocation)</div>
+              <div class="setting-desc" data-i18n="setGracefulCheckpointDesc">Quietly prompt the agent to wrap up its current edit &amp; leave a handoff note right before 0% quota</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="set-gracefulCheckpointEnabled" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+          <div class="setting-item setting-sub compact-sub" id="row-checkpoint-thresholds" hidden>
+            <div class="inline-controls start">
+              <label class="num-input-wrap">
+                <span>≤</span>
+                <input type="number" min="1" max="25" class="num-input" id="set-gracefulCheckpointPct" />
+                <span>%</span>
+              </label>
+              <label class="num-input-wrap">
+                <span>ETA ≤</span>
+                <input type="number" min="1" max="30" class="num-input" id="set-gracefulCheckpointEtaMin" />
+                <span data-i18n="minUnit">m</span>
+              </label>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- PROMPT -->
+      <section class="surface" id="spane-prompt" hidden>
+        <div class="surface-head">
+          <span class="surface-title" data-i18n="setPrompt">Default resume prompt</span>
           <span class="save-feedback" id="prompt-saved" hidden data-i18n="saved">✓ Saved</span>
         </div>
-        <textarea id="set-resumePrompt" class="prompt-area" rows="2"></textarea>
-        <div class="preset-row">
+        <textarea id="set-resumePrompt" class="prompt-area" rows="3"></textarea>
+        <div class="prompt-group">
+          <span class="field-label" data-i18n="promptPresetsLabel">Presets</span>
           <div class="preset-chips" id="default-prompt-presets"></div>
         </div>
-        <div class="preset-row">
-          <div class="preset-chips">
-            <button type="button" class="chip-btn var-chip" data-insert-default="{lastTask}">{lastTask}</button>
-            <button type="button" class="chip-btn var-chip" data-insert-default="{handoff}">{handoff}</button>
-            <button type="button" class="chip-btn var-chip" data-insert-default="{pauseDuration}">{pauseDuration}</button>
-            <button type="button" class="chip-btn var-chip" data-insert-default="{branch}">{branch}</button>
-            <button type="button" class="chip-btn var-chip" data-insert-default="{remainingCycles}">{remainingCycles}</button>
+        <div class="prompt-group">
+          <span class="field-label" data-i18n="promptVarsLabel">Variables</span>
+          <div class="preset-row tight">
+            <div class="preset-chips">
+              <button type="button" class="chip-btn var-chip" data-insert-default="{lastTask}">{lastTask}</button>
+              <button type="button" class="chip-btn var-chip" data-insert-default="{handoff}">{handoff}</button>
+              <button type="button" class="chip-btn var-chip" data-insert-default="{pauseDuration}">{pauseDuration}</button>
+              <button type="button" class="chip-btn var-chip" data-insert-default="{branch}">{branch}</button>
+              <button type="button" class="chip-btn var-chip" data-insert-default="{remainingCycles}">{remainingCycles}</button>
+            </div>
+            <button type="button" class="btn primary sm" id="btn-save-prompt" data-i18n="savePrompt">Save prompt</button>
           </div>
-          <button type="button" class="btn primary" id="btn-save-prompt" data-i18n="savePrompt">Save prompt</button>
         </div>
         <div class="preset-create-row">
           <input type="text" class="text-input" id="custom-preset-label" maxlength="40" placeholder="Custom preset name…" />
           <button type="button" class="btn sm" id="btn-add-preset" data-i18n="addPresetBtn">+ Save preset</button>
         </div>
         <div class="var-hint" data-i18n="promptVarsHint">Variables: {lastTask} (hook/SQLite), {handoff} (save_checkpoint), {pauseDuration}, {branch}, {cycle}, {remainingCycles}, {model}, {group}</div>
+      </section>
+
+      <!-- ALERTS -->
+      <section class="surface" id="spane-alerts" hidden>
+        <div class="surface-head">
+          <span class="surface-title" data-i18n="secNotifications">Notifications &amp; Webhooks</span>
+          <div class="section-actions">
+            <span class="save-feedback" id="test-notify-status" hidden></span>
+            <button type="button" class="btn xs" id="btn-test-notify" data-i18n="testNotify">Test notification</button>
+          </div>
+        </div>
+        <div class="setting-list">
+          <div class="setting-item">
+            <div class="setting-info">
+              <div class="setting-name" data-i18n="setNotify">Desktop notifications</div>
+              <div class="setting-desc" data-i18n="setNotifyDesc">Native OS toast when tasks resume, complete, pause, fail, or quota runs low</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="set-notifyOnResume" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+          <div class="setting-item">
+            <div class="setting-info">
+              <div class="setting-name" data-i18n="setWebhook">External webhook channel</div>
+              <div class="setting-desc" data-i18n="setWebhookDesc">Send alerts to Telegram, Discord, Slack, ntfy, or a custom webhook</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="set-webhookEnabled" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+        </div>
+        <div class="webhook-box" id="webhook-config-box" hidden>
+          <div class="editor-grid">
+            <div class="field-col">
+              <label class="field-label" for="set-webhookType" data-i18n="webhookProvider">Provider</label>
+              <select id="set-webhookType" class="select-input">
+                <option value="auto">Auto-detect</option>
+                <option value="telegram">Telegram Bot API</option>
+                <option value="discord">Discord Webhook</option>
+                <option value="slack">Slack Incoming Webhook</option>
+                <option value="ntfy">ntfy</option>
+                <option value="generic">Generic JSON</option>
+              </select>
+            </div>
+            <div class="field-col" id="row-telegram-chatid" hidden>
+              <label class="field-label" for="set-webhookTelegramChatId" data-i18n="telegramChatId">Telegram chat_id</label>
+              <input type="text" class="text-input" id="set-webhookTelegramChatId" placeholder="123456789" />
+            </div>
+          </div>
+          <div class="field-col">
+            <label class="field-label" for="set-webhookUrl" data-i18n="webhookUrl">Webhook URL</label>
+            <div class="text-input-row tight">
+              <input type="url" class="text-input" id="set-webhookUrl" placeholder="https://ntfy.sh/my-topic" />
+              <button type="button" class="btn sm primary" id="btn-save-webhook" data-i18n="wSave">Save</button>
+            </div>
+          </div>
+          <div class="field-col">
+            <span class="field-label" data-i18n="webhookEventsLabel">Events to deliver</span>
+            <div class="webhook-events-grid" id="webhook-events-grid">
+              <label class="wh-ev-check"><input type="checkbox" data-whevent="resumed" /> <span data-i18n="whEvResumed">Resumed</span></label>
+              <label class="wh-ev-check"><input type="checkbox" data-whevent="completed" /> <span data-i18n="whEvCompleted">Completed</span></label>
+              <label class="wh-ev-check"><input type="checkbox" data-whevent="failed" /> <span data-i18n="whEvFailed">Failed</span></label>
+              <label class="wh-ev-check"><input type="checkbox" data-whevent="low_quota" /> <span data-i18n="whEvLowQuota">Low quota</span></label>
+              <label class="wh-ev-check"><input type="checkbox" data-whevent="git_guard_paused" /> <span data-i18n="whEvGitGuard">Git Guard</span></label>
+              <label class="wh-ev-check"><input type="checkbox" data-whevent="armed" /> <span data-i18n="whEvArmed">Armed</span></label>
+            </div>
+          </div>
+          <span class="save-feedback" id="webhook-saved" hidden data-i18n="saved">✓ Saved</span>
+        </div>
       </section>
     </div>
   </div>

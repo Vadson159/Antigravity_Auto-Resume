@@ -150,6 +150,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   webhookEvents: DEFAULT_WEBHOOK_EVENTS,
   language: 'auto', // 'auto' | 'en' | 'ru'
   showInlineCheckbox: true,
+  showSidebarButton: true,
   showBothTimersInline: true,
   customPromptPresets: Object.freeze([]),
   widget: DEFAULT_WIDGET_SETTINGS,
@@ -178,10 +179,120 @@ function sanitizeHhmm(value, fallback) {
   return HHMM_RE.test(trimmed) ? trimmed : fallback;
 }
 
+const MASKED_WEBHOOK_RE = /(?:^|\/|:|\?|&|=|@|#|\/bot)\*{3}(?:$|\/|:|\?|&|#|@)/i;
+
+/**
+ * Masks secret tokens, paths, credentials, and query parameter values inside a webhook URL
+ * while keeping the scheme, host, and recognizable provider route structure visible.
+ * Always parses and re-masks every component so partial `***` placeholders cannot bypass masking.
+ * @param {unknown} rawUrl
+ * @returns {string}
+ */
+export function maskWebhookUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return '';
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return '***';
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return '***';
+  }
+
+  const host = parsed.host;
+  const lowerHost = parsed.hostname.toLowerCase();
+  const authPrefix = parsed.username || parsed.password ? '***@' : '';
+  const rawPath = parsed.pathname || '/';
+
+  let maskedPath = '/';
+  if (lowerHost === 'api.telegram.org' || /^\/bot[^/]+/i.test(rawPath)) {
+    maskedPath = rawPath.replace(/^(\/bot)[^/]+(\/.*)?$/i, (_m, prefix, tail) => {
+      const safeTail = tail && /^\/sendMessage$/i.test(tail) ? tail : (tail ? '/***' : '');
+      return `${prefix}***${safeTail}`;
+    });
+    if (maskedPath === rawPath && rawPath !== '/' && !/^\/bot\*{3}(?:\/(?:sendMessage|\*{3}))?$/i.test(rawPath)) {
+      maskedPath = '/***';
+    }
+  } else if (/^\/api\/webhooks\/[^/]+/i.test(rawPath)) {
+    const segs = rawPath.split('/').filter(Boolean);
+    // e.g. /api/webhooks/<id>/<token> -> /api/webhooks/***/***
+    maskedPath = segs.length >= 4 ? '/api/webhooks/***/***' : '/api/webhooks/***';
+  } else if (lowerHost === 'hooks.slack.com' && /^\/services\//i.test(rawPath)) {
+    maskedPath = '/services/***/***/***';
+  } else if (rawPath && rawPath !== '/') {
+    maskedPath = '/***';
+  }
+
+  let maskedQuery = '';
+  if (parsed.search && parsed.search.length > 1) {
+    const parts = [];
+    for (const seg of parsed.search.slice(1).split('&')) {
+      if (!seg) continue;
+      const eqIdx = seg.indexOf('=');
+      if (eqIdx <= 0) {
+        // Bare query token without `=` (e.g. ?MY_SECRET_KEY) must be masked completely.
+        parts.push('***');
+      } else {
+        const rawKey = seg.slice(0, eqIdx);
+        let decodedKey = rawKey;
+        try {
+          decodedKey = decodeURIComponent(rawKey.replace(/\+/g, ' '));
+        } catch {}
+        parts.push(`${encodeURIComponent(decodedKey)}=***`);
+      }
+    }
+    maskedQuery = parts.length ? `?${parts.join('&')}` : '?***';
+  }
+
+  const maskedHash = parsed.hash && parsed.hash.length > 1 ? '#***' : '';
+  return `${parsed.protocol}//${authPrefix}${host}${maskedPath}${maskedQuery}${maskedHash}`;
+}
+
+/**
+ * Checks whether a webhook URL string is a fully masked placeholder produced by maskWebhookUrl().
+ * Real URLs that merely happen to contain `***` in one component are NOT treated as placeholders.
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+export function isMaskedWebhookUrl(value) {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  if (trimmed === '***') return true;
+  if (!MASKED_WEBHOOK_RE.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    return maskWebhookUrl(trimmed) === parsed.href;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Returns a copy of settings safe to expose to MCP clients / LLM tools / exports,
+ * masking secrets inside `webhookUrl` while indicating whether a URL is configured.
+ * @param {Record<string, any> | null | undefined} settings
+ * @returns {Record<string, any>}
+ */
+export function maskSettingsSecrets(settings) {
+  if (!settings || typeof settings !== 'object') return {};
+  const rawUrl = typeof settings.webhookUrl === 'string' ? settings.webhookUrl.trim() : '';
+  return {
+    ...settings,
+    webhookUrl: maskWebhookUrl(rawUrl),
+    webhookUrlConfigured: Boolean(rawUrl),
+  };
+}
+
 function sanitizeWebhookUrl(value, fallback) {
   if (typeof value !== 'string') return fallback;
   const trimmed = value.trim().slice(0, 1000);
   if (trimmed === '') return '';
+  if (isMaskedWebhookUrl(trimmed)) return fallback;
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return trimmed;
@@ -367,6 +478,7 @@ export function sanitizeSettings(raw = {}, base = DEFAULT_SETTINGS) {
   }
   if (['auto', 'en', 'ru'].includes(raw.language)) next.language = raw.language;
   if (typeof raw.showInlineCheckbox === 'boolean') next.showInlineCheckbox = raw.showInlineCheckbox;
+  if (typeof raw.showSidebarButton === 'boolean') next.showSidebarButton = raw.showSidebarButton;
   if (Array.isArray(raw.customPromptPresets)) {
     next.customPromptPresets = sanitizeCustomPromptPresets(raw.customPromptPresets);
   }

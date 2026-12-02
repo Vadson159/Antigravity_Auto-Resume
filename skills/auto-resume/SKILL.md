@@ -16,11 +16,14 @@ forecasts and 24h sparkline analytics) and manage the Auto-Resume queue.
 ## Preferred: Built-in MCP Tools & Resources (No Terminal Required)
 
 When the `quota-auto-resume` MCP server (`mcp_config.json`) is enabled, prefer calling its tools directly:
-- `get_quota_status` (`{ conversationId?, refresh? }`) — live 5h/weekly timers, burn rate, quiet hours, wake lock & active conversation status
-- `list_queue` — list armed/scheduled conversations in priority order
+- `get_quota_status` (`{ conversationId?, refresh? }`) — live 5h/weekly timers, burn rate, quiet hours, wake lock & active conversation status (renders an interactive MCP App card inline in chat without CDP!)
+- `list_queue` — list armed/scheduled conversations in priority order (renders an interactive MCP App card inline in chat with Arm / Snooze / Pause / Resume Now buttons!)
+- `open_dashboard` (`{ conversationId?, refresh? }`) — open the full interactive Auto-Resume MCP App in the side pane (`aux_pane`) or left sidebar (`global`)
+- `list_conversations` (`{ limit?, projectId?, onlyQuotaLimited? }`) — discover recent background chats via `ConversationService/ListConversations` and highlight those stopped on a quota limit
+- `arm_all_limited` (`{ projectId?, resumePrompt?, loopMode?, maxCycles? }`) — bulk-arm all discovered quota-limited conversations into the Auto-Resume queue
 - `get_history` (`{ limit?, conversationId?, status? }`) — recent auto-resume history events and wait-savings stats
-- `get_settings` / `update_settings` — inspect or update plugin settings (queue mode, quiet hours, webhook filters, checkpoint thresholds, etc.)
-- `arm_conversation` (`{ conversationId, resumePrompt?, quotaGroup?, loopMode?, maxCycles?, scheduleTime?, delayMinutes?, ... }`) — arm on quota refresh or schedule at `HH:MM` / `+N` minutes (prompts support `{lastTask}`, `{handoff}`, `{branch}`, `{pauseDuration}`, `{cycle}`, `{remainingCycles}`)
+- `get_settings` / `update_settings` — inspect or update plugin settings (queue mode, quiet hours, webhook filters with masked `webhookUrl` secrets, checkpoint thresholds, etc.)
+- `arm_conversation` (`{ conversationId, projectId?, resumePrompt?, quotaGroup?, loopMode?, maxCycles?, scheduleTime?, delayMinutes?, ... }`) — arm on quota refresh or schedule at `HH:MM` / `+N` minutes (prompts support `{lastTask}`, `{handoff}`, `{branch}`, `{pauseDuration}`, `{cycle}`, `{remainingCycles}`)
 - `update_task` (`{ conversationId, resumePrompt?, quotaGroup?, loopMode?, maxCycles?, priority?, snoozeMinutes?, scheduleTime?, clearSchedule?, paused? }`) — edit, snooze, reschedule, or pause/unpause a queued task
 - `disarm_conversation` (`{ conversationId, reason? }`) — cancel auto-resume for a conversation
 - `resume_now` (`{ conversationId }`) — trigger an immediate resume message for a conversation
@@ -30,6 +33,7 @@ MCP Resources exposed by the server:
 - `auto-resume://status` — live quota timers, burn rate, quiet hours, and wake lock JSON
 - `auto-resume://queue` — priority-ordered armed/scheduled queue JSON
 - `auto-resume://history` — recent auto-resume history & stats JSON
+- `ui://quota-auto-resume/dashboard.html` (`text/html;profile=mcp-app`) — interactive MCP App dashboard HTML
 
 ## Fallback: Live CLI Control Commands
 
@@ -116,7 +120,13 @@ node "$CLI" settings set gitGuardEnabled true
 node "$CLI" settings set lowQuotaWarningPct 15
 ```
 
-### 8. Save a Graceful Checkpoint handoff, refresh quota, clear history, or test notifications
+### 8. Discover recent quota-limited chats & bulk-queue them
+```bash
+node "$CLI" conversations --limited --json
+node "$CLI" arm-all-limited --json
+```
+
+### 9. Save a Graceful Checkpoint handoff, refresh quota, clear history, or test notifications
 ```bash
 node "$CLI" checkpoint "<conversationId>" --done "Implemented parser" --next "Run tests" --files "a.mjs,b.mjs" --json
 node "$CLI" refresh --json
@@ -138,5 +148,5 @@ you can also surface a clickable pill to open its panel in the side pane:
 - `~/.gemini/config/quota-auto-resume/state.json` — armed queue, cycle counters, stats, and recent history.
 - `~/.gemini/config/quota-auto-resume/handoff_checkpoints.json` — saved Graceful Checkpoint handoff notes used by `{handoff}`.
 - `~/.gemini/config/quota-auto-resume/settings.json` — plugin preferences, queue mode, quiet hours, webhook config, and widget theme.
-- `~/.gemini/config/quota-auto-resume/hook_events.json` — recent quota-limit stops captured by the `Stop` lifecycle hook.
+- `~/.gemini/config/quota-auto-resume/hook_events/<conversationId>.json` — per-conversation quota-limit & normal-stop events captured race-free by the `Stop` lifecycle hook.
 - `~/.gemini/config/quota-auto-resume/control.json` — active sidecar loopback control port & auth token (present while sidecar is running).

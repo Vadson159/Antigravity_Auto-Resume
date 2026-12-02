@@ -280,11 +280,17 @@
         document.getElementById('active-actions').hidden = !isArmed && !active.hasQuotaError;
         const hasTimer = Boolean(active.task?.scheduledAtMs || active.task?.snoozedUntilMs);
         document.getElementById('btn-schedule-clear').hidden = !hasTimer;
+        const showSched = scheduleRowOpen || hasTimer;
+        document.getElementById('active-schedule-row').hidden = !showSched;
+        document.getElementById('btn-toggle-schedule').classList.toggle('active', showSched);
       }
 
-      // Quota groups (responsive 2-column cards + burn rate forecast + SVG sparklines)
+      // Quota groups (clean 2-column cards + burn rate forecast + toggleable 24h sparklines)
       const qList = document.getElementById('quota-list');
       const groups = Array.isArray(data.quotaGroups) ? data.quotaGroups : [];
+      const chartsBtn = document.getElementById('btn-toggle-charts');
+      chartsBtn.classList.toggle('active', showQuotaCharts);
+      chartsBtn.title = t('toggleChartsTitle');
       document.getElementById('quota-updated').textContent = data.quotaFetchedAtMs
         ? new Date(data.quotaFetchedAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
         : '';
@@ -292,7 +298,7 @@
         qList.className = 'empty';
         qList.textContent = t('noQuotaData');
       } else {
-        qList.className = 'quota-grid';
+        qList.className = 'quota-grid' + (showQuotaCharts ? ' show-charts' : '');
         qList.innerHTML = '';
         for (const g of groups) {
           const tile = document.createElement('div');
@@ -556,6 +562,9 @@
         });
       }
 
+      // Sync Recent Conversations view with latest armed state and language
+      renderRecentConversations();
+
       // History + Stats + Localized Reasons + Clear button
       const hist = Array.isArray(data.history) ? data.history.slice(0, 10) : [];
       document.getElementById('btn-clear-history').hidden = hist.length === 0;
@@ -604,11 +613,12 @@
         }
       }
 
-      // Sync Settings Controls
+      // Sync Settings Controls (with progressive disclosure: hide inactive sub-options)
       const s = data.settings || {};
       for (const k of [
         'autoArmByDefault',
         'showInlineCheckbox',
+        'showSidebarButton',
         'verifyQuotaBeforeResume',
         'notifyOnResume',
         'queueWaitForIdle',
@@ -624,54 +634,55 @@
         if (input && document.activeElement !== input) input.checked = Boolean(s[k]);
       }
 
-      // Auto-arm scope
+      // Auto-arm scope (shown only when auto-arm is enabled)
       const scopeVal = s.autoArmScope || 'all';
-      document.getElementById('row-autoArmScope').classList.toggle('is-disabled', !s.autoArmByDefault);
+      document.getElementById('row-autoArmScope').hidden = !s.autoArmByDefault;
       for (const btn of document.querySelectorAll('#auto-arm-scope-picker .seg-opt')) {
         btn.classList.toggle('active', btn.dataset.armscope === scopeVal);
       }
 
-      // Queue execution mode & stagger
+      // Queue execution mode & stagger (stagger row shown only in sequential mode)
       const qMode = s.queueMode || 'parallel';
       for (const btn of document.querySelectorAll('#queue-mode-picker .seg-opt')) {
         btn.classList.toggle('active', btn.dataset.qmode === qMode);
       }
-      document.getElementById('row-seq-options').classList.toggle('is-disabled', qMode !== 'sequential');
+      document.getElementById('row-seq-options').hidden = qMode !== 'sequential';
       const staggerInput = document.getElementById('set-queueStaggerSec');
       if (staggerInput && document.activeElement !== staggerInput) staggerInput.value = String(s.queueStaggerSec ?? 15);
 
-      // Default loop mode & max cycles
+      // Default loop mode & max cycles (cycles shown only in ∞ mode)
       const dLoop = s.defaultLoopMode || 'once';
       for (const btn of document.querySelectorAll('#default-loop-picker .seg-opt')) {
         btn.classList.toggle('active', btn.dataset.dloop === dLoop);
       }
+      document.getElementById('row-default-cycles').hidden = dLoop !== 'until_done';
       const cycInput = document.getElementById('set-defaultMaxCycles');
       if (cycInput && document.activeElement !== cycInput) cycInput.value = String(s.defaultMaxCycles ?? 3);
 
-      // Quiet hours times
-      document.getElementById('row-quiet-times').style.opacity = s.quietHoursEnabled ? '1' : '0.45';
+      // Quiet hours times (shown only when quiet hours enabled)
+      document.getElementById('row-quiet-times').hidden = !s.quietHoursEnabled;
       const qStart = document.getElementById('set-quietHoursStart');
       if (qStart && document.activeElement !== qStart) qStart.value = s.quietHoursStart || '23:00';
       const qEnd = document.getElementById('set-quietHoursEnd');
       if (qEnd && document.activeElement !== qEnd) qEnd.value = s.quietHoursEnd || '08:00';
 
-      // Battery-aware wake lock sub-toggle
-      document.getElementById('row-keepAwakeAcOnly').classList.toggle('is-disabled', !s.keepAwakeOn5h);
+      // Battery-aware wake lock sub-toggle (shown only when Keep OS awake is enabled)
+      document.getElementById('row-keepAwakeAcOnly').hidden = !s.keepAwakeOn5h;
 
-      // Low-quota warning %
-      document.getElementById('row-low-warn-pct').style.opacity = s.lowQuotaWarningEnabled ? '1' : '0.45';
+      // Low-quota warning % (shown only when low-quota warning is enabled)
+      document.getElementById('row-low-warn-pct').hidden = !s.lowQuotaWarningEnabled;
       const lowPctInput = document.getElementById('set-lowQuotaWarningPct');
       if (lowPctInput && document.activeElement !== lowPctInput) lowPctInput.value = String(s.lowQuotaWarningPct ?? 15);
 
-      // Graceful checkpoint thresholds
-      document.getElementById('row-checkpoint-thresholds').style.opacity = s.gracefulCheckpointEnabled !== false ? '1' : '0.45';
+      // Graceful checkpoint thresholds (shown only when graceful checkpoint is enabled)
+      document.getElementById('row-checkpoint-thresholds').hidden = s.gracefulCheckpointEnabled === false;
       const cpPctInput = document.getElementById('set-gracefulCheckpointPct');
       if (cpPctInput && document.activeElement !== cpPctInput) cpPctInput.value = String(s.gracefulCheckpointPct ?? 5);
       const cpEtaInput = document.getElementById('set-gracefulCheckpointEtaMin');
       if (cpEtaInput && document.activeElement !== cpEtaInput) cpEtaInput.value = String(s.gracefulCheckpointEtaMin ?? 3);
 
-      // Webhook settings & per-event filters
-      document.getElementById('webhook-config-box').classList.toggle('is-disabled', !s.webhookEnabled);
+      // Webhook settings & per-event filters (shown only when webhook is enabled)
+      document.getElementById('webhook-config-box').hidden = !s.webhookEnabled;
       const whType = document.getElementById('set-webhookType');
       if (whType && !webhookDirty && document.activeElement !== whType) whType.value = s.webhookType || 'auto';
       const whUrl = document.getElementById('set-webhookUrl');
@@ -706,9 +717,258 @@
       renderWidgetStudio(s, data);
     }
 
+    function formatConvTime(ms, nowMs, lang) {
+      if (!Number.isFinite(ms) || ms <= 0) return '';
+      const ageMs = nowMs - ms;
+      if (ageMs >= 0 && ageMs <= 6 * 24 * 3600_000) {
+        return formatLocalResetClock(ms, nowMs, lang);
+      }
+      try {
+        return new Date(ms).toLocaleDateString(lang === 'ru' ? 'ru-RU' : undefined, { month: 'short', day: 'numeric' });
+      } catch {
+        return formatLocalResetClock(ms, nowMs, lang);
+      }
+    }
+
+    function flashConvFeedback(text, isError = false) {
+      const el = document.getElementById('conv-bulk-feedback');
+      if (!el) return;
+      el.className = 'save-feedback' + (isError ? ' err' : '');
+      el.textContent = text;
+      el.hidden = false;
+      clearTimeout(convFeedbackTimer);
+      convFeedbackTimer = setTimeout(() => { el.hidden = true; }, 2400);
+    }
+
+    function renderRecentConversations() {
+      const listEl = document.getElementById('recent-conv-list');
+      const armAllBtn = document.getElementById('btn-arm-all-limited');
+      const armSelBtn = document.getElementById('btn-arm-selected');
+      const limitedBadge = document.getElementById('conv-limited-count');
+      if (!listEl) return;
+
+      const armedIds = new Set((lastOverview?.armedTasks || []).map(item => item.conversationId));
+      const rawItems = Array.isArray(lastConversationsData?.conversations) ? lastConversationsData.conversations : [];
+      const items = rawItems.map(c => ({
+        ...c,
+        isArmed: armedIds.has(c.conversationId) || Boolean(c.isArmed && !lastOverview),
+      }));
+
+      // Drop selected IDs that are no longer present or are already armed.
+      const validSelectable = new Set(items.filter(c => !c.isArmed).map(c => c.conversationId));
+      for (const id of [...selectedConvIds]) {
+        if (!validSelectable.has(id)) selectedConvIds.delete(id);
+      }
+
+      const limitedCount = items.filter(c => c.hasQuotaError).length;
+      const limitedUnarmedCount = items.filter(c => c.hasQuotaError && !c.isArmed).length;
+
+      limitedBadge.hidden = limitedCount === 0;
+      limitedBadge.textContent = String(limitedCount);
+
+      const tabLimitedBadge = document.getElementById('tab-limited-badge');
+      tabLimitedBadge.hidden = limitedUnarmedCount === 0;
+      tabLimitedBadge.textContent = String(limitedUnarmedCount);
+
+      armAllBtn.hidden = limitedUnarmedCount === 0;
+      if (limitedUnarmedCount > 0) {
+        armAllBtn.textContent = t('armAllLimitedBtn') + ' (' + limitedUnarmedCount + ')';
+      }
+
+      armSelBtn.hidden = selectedConvIds.size === 0;
+      if (selectedConvIds.size > 0) {
+        armSelBtn.textContent = t('armSelectedBtn') + ' (' + selectedConvIds.size + ')';
+      }
+
+      const nowMs = Date.now();
+      const lang = currentLang();
+      const visible = convFilter === 'limited' ? items.filter(c => c.hasQuotaError) : items;
+      if (!lastConversationsData) {
+        const loadingSig = 'loading|' + lang;
+        if (lastRenderedRecentSig !== loadingSig) {
+          lastRenderedRecentSig = loadingSig;
+          listEl.className = 'empty';
+          listEl.textContent = t('loadingRecentChats');
+        }
+        return;
+      }
+      if (!visible.length) {
+        const emptySig = 'empty|' + lang + '|' + convFilter;
+        if (lastRenderedRecentSig !== emptySig) {
+          lastRenderedRecentSig = emptySig;
+          listEl.className = 'empty';
+          listEl.textContent = convFilter === 'limited' ? t('noLimitedChats') : t('noRecentChats');
+        }
+        return;
+      }
+
+      const canOpen = Boolean(window.sidecar?.ui?.toggleConversation);
+      const sliced = visible.slice(0, 20);
+      const renderedRows = sliced.map(c => ({
+        c,
+        titleText: c.title || c.conversationId.slice(0, 8),
+        subText: [
+          c.quotaGroupShort || c.modelName,
+          c.runState === 'RUN_STATE_RUNNING' ? t('runStateRunning') : '',
+          c.updateTimeMs ? formatConvTime(c.updateTimeMs, nowMs, lang) : '',
+        ].filter(Boolean).join(' · '),
+      }));
+      const renderSig = JSON.stringify([
+        lang,
+        convFilter,
+        canOpen,
+        renderedRows.map(r => [
+          r.c.conversationId,
+          r.titleText,
+          r.subText,
+          Boolean(r.c.hasQuotaError),
+          Boolean(r.c.isArmed),
+        ]),
+      ]);
+
+      // Avoid tearing down DOM rows on unchanged 4s polls or checkbox toggles (preserves focus & in-flight buttons).
+      if (lastRenderedRecentSig === renderSig) {
+        for (const cb of listEl.querySelectorAll?.('.conv-select-check') || []) {
+          if (cb.dataset?.convSelectId) {
+            cb.checked = selectedConvIds.has(cb.dataset.convSelectId);
+          }
+        }
+        for (const btn of listEl.querySelectorAll?.('[data-conv-arm-id]') || []) {
+          if (btn.dataset?.convArmId) {
+            btn.disabled = armingConvIds.has(btn.dataset.convArmId);
+          }
+        }
+        return;
+      }
+      lastRenderedRecentSig = renderSig;
+
+      listEl.className = '';
+      listEl.innerHTML = '';
+
+      for (const { c, titleText, subText } of renderedRows) {
+        const row = document.createElement('div');
+        row.className = 'row-item' + (c.hasQuotaError ? ' is-limited' : '');
+
+        if (!c.isArmed) {
+          const check = document.createElement('input');
+          check.type = 'checkbox';
+          check.className = 'conv-select-check';
+          check.dataset.convSelectId = c.conversationId;
+          check.checked = selectedConvIds.has(c.conversationId);
+          check.addEventListener('change', () => {
+            if (check.checked) selectedConvIds.add(c.conversationId);
+            else selectedConvIds.delete(c.conversationId);
+            renderRecentConversations();
+          });
+          row.append(check);
+        }
+
+        const main = document.createElement('div');
+        main.className = 'row-main';
+        const title = document.createElement('div');
+        title.className = 'row-title';
+        title.textContent = titleText;
+        const sub = document.createElement('div');
+        sub.className = 'row-sub';
+        sub.textContent = subText;
+        main.append(title, sub);
+
+        const right = document.createElement('div');
+        right.className = 'row-right';
+
+        if (c.hasQuotaError) {
+          const limBadge = document.createElement('span');
+          limBadge.className = 'badge danger';
+          limBadge.textContent = t('quotaLimitedBadge');
+          right.append(limBadge);
+        }
+
+        if (c.isArmed) {
+          const qBadge = document.createElement('span');
+          qBadge.className = 'badge ok';
+          qBadge.textContent = t('queuedBadge');
+          right.append(qBadge);
+        } else {
+          const addBtn = document.createElement('button');
+          addBtn.type = 'button';
+          addBtn.className = 'btn xs' + (c.hasQuotaError ? ' primary' : '');
+          addBtn.dataset.convArmId = c.conversationId;
+          addBtn.textContent = t('queueAddBtn');
+          addBtn.disabled = armingConvIds.has(c.conversationId);
+          addBtn.addEventListener('click', async () => {
+            if (armingConvIds.has(c.conversationId)) return;
+            armingConvIds.add(c.conversationId);
+            addBtn.disabled = true;
+            try {
+              const res = await postApi('/api/arm', {
+                conversationId: c.conversationId,
+                projectId: c.projectId || '',
+                title: c.title || '',
+                modelName: c.modelName || '',
+                quotaGroup: c.quotaGroup || '',
+                lastUserInput: c.lastUserInput || '',
+                workspacePaths: c.workspacePaths || [],
+              });
+              if (!res || res.ok === false) {
+                flashConvFeedback(t('testFail'), true);
+                return;
+              }
+              selectedConvIds.delete(c.conversationId);
+              await Promise.all([refresh(), refreshConversations()]);
+            } catch {
+              flashConvFeedback(t('testFail'), true);
+            } finally {
+              armingConvIds.delete(c.conversationId);
+              addBtn.disabled = false;
+              if (lastConversationsData) renderRecentConversations();
+            }
+          });
+          right.append(addBtn);
+        }
+
+        if (canOpen) {
+          const openBtn = document.createElement('button');
+          openBtn.type = 'button';
+          openBtn.className = 'btn xs';
+          openBtn.textContent = t('open');
+          openBtn.addEventListener('click', () => window.sidecar.ui.toggleConversation(c.conversationId));
+          right.append(openBtn);
+        }
+
+        row.append(main, right);
+        listEl.append(row);
+      }
+    }
+
+    async function refreshConversations() {
+      if (convRefreshInFlight) {
+        convRefreshQueued = true;
+        return;
+      }
+      convRefreshInFlight = true;
+      convRefreshQueued = false;
+      try {
+        const res = await postApi('/api/conversations', { limit: 25 });
+        if (res && typeof res === 'object' && Array.isArray(res.conversations)) {
+          lastConversationsData = res;
+          renderRecentConversations();
+        }
+      } catch {} finally {
+        convRefreshInFlight = false;
+        if (convRefreshQueued) {
+          convRefreshQueued = false;
+          void refreshConversations();
+        }
+      }
+    }
+
     async function refresh() {
-      if (refreshInFlight) return;
+      if (refreshInFlight) {
+        refreshQueued = true;
+        return;
+      }
       refreshInFlight = true;
+      refreshQueued = false;
       try {
         const data = await postApi('/api/overview', {
           conversationId: currentConversationId(),
@@ -717,18 +977,64 @@
         render(data);
       } catch {} finally {
         refreshInFlight = false;
+        if (refreshQueued) {
+          refreshQueued = false;
+          void refresh();
+        }
       }
     }
 
-    // Tabs
+    // Top-level 4-Tab Navigation (Monitor · Chats · Widget · Settings)
     for (const btn of document.querySelectorAll('.tab-btn')) {
       btn.addEventListener('click', () => {
         activeTab = btn.dataset.tab;
-        for (const b of document.querySelectorAll('.tab-btn')) b.classList.toggle('active', b === btn);
-        document.getElementById('view-main').hidden = activeTab !== 'main';
-        document.getElementById('view-settings').hidden = activeTab !== 'settings';
+        for (const b of document.querySelectorAll('.tab-btn')) {
+          const isActive = b === btn;
+          b.classList.toggle('active', isActive);
+          b.setAttribute('aria-selected', String(isActive));
+        }
+        for (const pane of ['main', 'chats', 'widget', 'settings']) {
+          document.getElementById('view-' + pane).hidden = activeTab !== pane;
+        }
+        if (activeTab === 'widget' && lastOverview) {
+          renderPreviewWidget(getEffectiveWidget(lastOverview.settings), lastOverview);
+        }
+        if (activeTab === 'chats') {
+          void refreshConversations();
+        }
       });
     }
+
+    // Settings Category Sub-tabs (General · Queue & Guards · Prompt · Alerts)
+    for (const btn of document.querySelectorAll('#settings-subtabs .subtab-btn')) {
+      btn.addEventListener('click', () => {
+        activeSettingsTab = btn.dataset.stab || 'general';
+        for (const b of document.querySelectorAll('#settings-subtabs .subtab-btn')) {
+          b.classList.toggle('active', b === btn);
+        }
+        for (const pane of ['general', 'safety', 'prompt', 'alerts']) {
+          document.getElementById('spane-' + pane).hidden = activeSettingsTab !== pane;
+        }
+      });
+    }
+
+    // Monitor Progressive Disclosures (24h sparklines toggle & Schedule row toggle)
+    document.getElementById('btn-toggle-charts').addEventListener('click', () => {
+      showQuotaCharts = !showQuotaCharts;
+      document.getElementById('btn-toggle-charts').classList.toggle('active', showQuotaCharts);
+      const qList = document.getElementById('quota-list');
+      if (qList.classList.contains('quota-grid')) {
+        qList.classList.toggle('show-charts', showQuotaCharts);
+      }
+    });
+
+    document.getElementById('btn-toggle-schedule').addEventListener('click', () => {
+      scheduleRowOpen = !scheduleRowOpen;
+      const hasTimer = Boolean(lastOverview?.active?.task?.scheduledAtMs || lastOverview?.active?.task?.snoozedUntilMs);
+      const show = scheduleRowOpen || hasTimer;
+      document.getElementById('active-schedule-row').hidden = !show;
+      document.getElementById('btn-toggle-schedule').classList.toggle('active', show);
+    });
 
     bindWidgetStudioEvents();
 
@@ -739,7 +1045,7 @@
       try {
         await postApi('/api/refresh-quota', {});
         await refresh();
-      } finally {
+      } catch {} finally {
         setTimeout(() => btn.classList.remove('spinning'), 350);
       }
     });
@@ -894,6 +1200,72 @@
       void refresh();
     });
 
+    // Recent Conversations discovery controls (filter, refresh, queue all quota-limited, queue selected)
+    for (const btn of document.querySelectorAll('#conv-filter-picker .seg-opt')) {
+      btn.addEventListener('click', () => {
+        convFilter = btn.dataset.cfilter || 'all';
+        for (const b of document.querySelectorAll('#conv-filter-picker .seg-opt')) b.classList.toggle('active', b === btn);
+        renderRecentConversations();
+      });
+    }
+
+    document.getElementById('btn-refresh-convs').addEventListener('click', async () => {
+      const btn = document.getElementById('btn-refresh-convs');
+      btn.classList.add('spinning');
+      try {
+        await refreshConversations();
+      } finally {
+        setTimeout(() => btn.classList.remove('spinning'), 350);
+      }
+    });
+
+    document.getElementById('btn-arm-all-limited').addEventListener('click', async () => {
+      const btn = document.getElementById('btn-arm-all-limited');
+      btn.disabled = true;
+      try {
+        const res = await postApi('/api/arm-all-limited', {});
+        const count = Number(res?.armedCount || 0);
+        const failed = Number(res?.failedCount || 0);
+        if (res?.ok === false || (failed > 0 && count === 0)) {
+          flashConvFeedback(t('testFail'), true);
+        } else {
+          flashConvFeedback('✓ ' + t('bulkArmedFeedback') + ': ' + count);
+        }
+        await Promise.all([refresh(), refreshConversations()]);
+      } catch {
+        flashConvFeedback(t('testFail'), true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById('btn-arm-selected').addEventListener('click', async () => {
+      if (selectedConvIds.size === 0) return;
+      const btn = document.getElementById('btn-arm-selected');
+      btn.disabled = true;
+      try {
+        const ids = [...selectedConvIds];
+        const res = await postApi('/api/arm-batch', { conversationIds: ids });
+        if (res?.ok === false) {
+          flashConvFeedback(t('testFail'), true);
+          return;
+        }
+        selectedConvIds.clear();
+        const count = Number(res?.armedCount || 0);
+        const failed = Number(res?.failedCount || 0);
+        if (failed > 0 && count === 0) {
+          flashConvFeedback(t('testFail'), true);
+        } else {
+          flashConvFeedback('✓ ' + t('bulkArmedFeedback') + ': ' + count);
+        }
+        await Promise.all([refresh(), refreshConversations()]);
+      } catch {
+        flashConvFeedback(t('testFail'), true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
     // Clear history
     document.getElementById('btn-clear-history').addEventListener('click', async () => {
       await postApi('/api/clear-history', {});
@@ -904,6 +1276,7 @@
     for (const k of [
       'autoArmByDefault',
       'showInlineCheckbox',
+      'showSidebarButton',
       'verifyQuotaBeforeResume',
       'notifyOnResume',
       'queueWaitForIdle',
@@ -1118,12 +1491,20 @@
       void refresh();
     });
 
-    // Initial load + lightweight 1s local countdown ticker + 4s backend sync
+    // Initial load + lightweight 1s local countdown ticker + 4s backend sync (conversations every ~12s)
     void refresh();
+    void refreshConversations();
     setInterval(tickLocalCountdowns, LOCAL_TICK_MS);
     setInterval(() => {
-      if (!document.hidden) void refresh();
+      if (!document.hidden) {
+        void refresh();
+        convSyncCounter++;
+        if (convSyncCounter % 3 === 0) void refreshConversations();
+      }
     }, BACKEND_SYNC_MS);
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) void refresh();
+      if (!document.hidden) {
+        void refresh();
+        void refreshConversations();
+      }
     });

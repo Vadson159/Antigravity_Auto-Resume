@@ -266,12 +266,11 @@ test('Stop hook records quota exhaustion event and returns empty JSON object', a
     assert.deepEqual(JSON.parse(stdout.trim()), {});
 
     const { readFileSync } = await import('node:fs');
-    const saved = JSON.parse(readFileSync(join(dir, 'hook_events.json'), 'utf8'));
-    assert.equal(saved.events.length, 1);
-    assert.equal(saved.events[0].conversationId, CONV_ID);
-    assert.equal(saved.events[0].kind, 'quota_exhausted');
-    assert.equal(saved.events[0].windowHint, '5h');
-    assert.ok(saved.events[0].parsedResetAtMs > Date.now());
+    const savedEvent = JSON.parse(readFileSync(join(dir, 'hook_events', `${CONV_ID}.json`), 'utf8'));
+    assert.equal(savedEvent.conversationId, CONV_ID);
+    assert.equal(savedEvent.kind, 'quota_exhausted');
+    assert.equal(savedEvent.windowHint, '5h');
+    assert.ok(savedEvent.parsedResetAtMs > Date.now());
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -779,11 +778,10 @@ test('Stop hook parses real compact 429 durations including 0s trailing seconds'
     });
 
     const { readFileSync } = await import('node:fs');
-    const saved = JSON.parse(readFileSync(join(dir, 'hook_events.json'), 'utf8'));
-    assert.equal(saved.events.length, 1);
-    assert.equal(saved.events[0].retryAfterSec, 2 * 3600 + 49 * 60);
-    assert.equal(saved.events[0].windowHint, '5h');
-    assert.ok(saved.events[0].parsedResetAtMs >= beforeMs + (2 * 3600 + 49 * 60) * 1000 - 1000);
+    const savedEvent = JSON.parse(readFileSync(join(dir, 'hook_events', `${CONV_ID}.json`), 'utf8'));
+    assert.equal(savedEvent.retryAfterSec, 2 * 3600 + 49 * 60);
+    assert.equal(savedEvent.windowHint, '5h');
+    assert.ok(savedEvent.parsedResetAtMs >= beforeMs + (2 * 3600 + 49 * 60) * 1000 - 1000);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

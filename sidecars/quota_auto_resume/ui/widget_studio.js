@@ -122,13 +122,13 @@
       for (const btn of document.querySelectorAll('#w-align-picker .seg-opt')) {
         btn.classList.toggle('active', btn.dataset.walign === cfg.align);
       }
-      document.getElementById('row-w-align').classList.toggle('is-disabled', Number(cfg.maxWidthPct) >= 100);
+      document.getElementById('row-w-align').hidden = Number(cfg.maxWidthPct) >= 100;
 
       for (const input of document.querySelectorAll('[data-wtoggle]')) {
         const key = input.dataset.wtoggle;
         if (document.activeElement !== input) input.checked = Boolean(cfg[key]);
       }
-      document.getElementById('row-w-pulse').classList.toggle('is-disabled', !cfg.showCountdown);
+      document.getElementById('row-w-pulse').hidden = !cfg.showCountdown;
 
       for (const btn of document.querySelectorAll('#w-visibility-picker .seg-opt')) {
         btn.classList.toggle('active', btn.dataset.wvis === cfg.visibilityMode);

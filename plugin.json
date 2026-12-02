@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "quota-auto-resume",
   "displayName": "Auto-Resume",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Adds an 'Auto resume task after quota refresh' checkbox to quota-limit messages, tracks 5-hour and weekly quota reset timers, and automatically resumes paused tasks.",
   "logo": "assets/logo.svg",
   "author": {
